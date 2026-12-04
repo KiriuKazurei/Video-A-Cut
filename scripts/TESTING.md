@@ -22,6 +22,8 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 
 新增用例覆盖：白名单导入、SHA-256 去重、范围外决策暂停、符号链接拒绝、用户导入后重试并更新冻结可见集、未发布的 `library_id`、错误序列、帧预算不截断、冻结集外素材拒绝、未检查就 `review:true` 保持 queued，以及一张真实合成红色节目帧后的 `review` 交付。人工观感、真实外部模型和桌面安装版未测。
 
+2026-12-04 补授权冻结：导入根在自动模式说明和 Skill 运行启动卡上单独列出。`TestAutoAuthorizationFreezesImportRoots` 与 `TestSkillImportRootsFreezeAtStart` 确认开始时写入审计、事后新增根被拒绝、原授权根仍可导入。同日复跑 `go test ./internal/service ./internal/mcpserver ./internal/skill`：skill 与 mcpserver 通过；service 仍只失败于既有的 `TestVariantRealWorkerChain`（缺少 `C:/Windows/Fonts/msyh.ttc`）和 `TestPreviewRealWorkerChain`（export worker idle）。`go vet`、webui `test:unit`、`tsc --noEmit` 和 `lint:style` 通过。没有执行接口文档 `--write`。
+
 ## 1. 统一规则与源码身份
 
 版本取 desktop/tauri.conf.json，当前0.6.0。测试生成物只放 `.run-data/tests/<完整版本号>/`；固定媒体在 `workers/node/timeline-cli/fixtures/media/`。原录像、正式业务数据、签名密钥、正常开发依赖与 test-support/legacy 恢复副本不属于测试生成物。

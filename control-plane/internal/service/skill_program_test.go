@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/ingest"
@@ -377,5 +378,67 @@ func TestSequenceFramesInspectsComposedProgramBeforeReviewFinish(t *testing.T) {
 	ids, _ := body["program_frame_ids"].([]any)
 	if len(ids) != 1 || ids[0] != frame["id"] {
 		t.Fatalf("finish did not keep the inspected program frame: %+v", body["program_frame_ids"])
+	}
+}
+
+func TestSkillImportRootsFreezeAtStart(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	svc, root, projectID, sequenceID := programProject(t)
+	ctx := t.Context()
+	seed := filepath.Join(t.TempDir(), "seed.mp4")
+	programClip(t, seed, "green")
+	if _, err := svc.ImportProjectResource(ctx, projectID, seed); err != nil {
+		t.Fatal(err)
+	}
+	run := programRun(t, svc, projectID, sequenceID, "video-use", "lightweight", "edit", "freeze-roots", 4)
+	stored, err := svc.GetSkillRun(ctx, "agent:editor", run.ID)
+	if err != nil || len(stored.ImportRoots) != 1 || stored.ImportRoots[0].ID != "media" || stored.ImportRoots[0].Name != "Media" || stored.ImportRoots[0].PathSHA == "" {
+		t.Fatalf("frozen roots: %+v %v", stored.ImportRoots, err)
+	}
+	logs, err := svc.ListAudit(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audited := false
+	allow := ingest.NormalizeRootPath(filepath.Join(root, "allow"))
+	for _, row := range logs {
+		if row.Action == "skill.run.create" && row.Target == run.ID && strings.Contains(row.Detail, "media|Media|"+allow+"|"+stored.ImportRoots[0].PathSHA) {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatalf("create audit did not record the exact root: %+v", logs)
+	}
+	later := filepath.Join(root, "later")
+	if err = os.Mkdir(later, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.ConfigureIngest([]ingest.Root{
+		{ID: "media", Name: "Media", Path: filepath.Join(root, "allow")},
+		{ID: "later", Name: "后来的目录", Path: later},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	added := filepath.Join(later, "new.mp4")
+	programClip(t, added, "blue")
+	run, body, err := programTool(t, svc, stored, "assets.import", "import-later", map[string]any{"root_id": "later", "relative_path": "new.mp4"})
+	if !errors.Is(err, model.ErrInvalidState) || run.Reason != "import_approval_required" || body["decision"].(map[string]any)["code"] != "outside_authorized_scope" {
+		t.Fatalf("root added after start: state=%s reason=%s body=%+v %v", run.State, run.Reason, body, err)
+	}
+	resources, err := svc.ProjectResources(projectID)
+	if err != nil || len(resources) != 1 {
+		t.Fatalf("late root was imported: %d %v", len(resources), err)
+	}
+	run, err = svc.UpdateSkillRun(ctx, "agent:editor", run.ID, "resume", run.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(root, "allow", "still.mp4")
+	programClip(t, inside, "red")
+	run, body, err = programTool(t, svc, run, "assets.import", "import-original", map[string]any{"root_id": "media", "relative_path": "still.mp4"})
+	if err != nil || body["imported"] != true {
+		t.Fatalf("authorized root: %+v %v", body, err)
 	}
 }

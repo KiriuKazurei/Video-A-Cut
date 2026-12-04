@@ -833,6 +833,8 @@ body code, body .ant-typography code { font-size: 12px; }
 .auto-steps { margin-top: 4px; }
 .auto-reasons { margin: 0; padding-left: 20px; color: var(--vac-text-2); font-size: var(--vac-font-sm); }
 .auto-notice .ant-alert-description { font-size: 12px; line-height: 1.7; }
+.auto-import-roots { margin-top: 8px; color: var(--vac-text); }
+.auto-import-roots ul { margin: 4px 0 0; padding-left: 18px; color: var(--vac-text-2); }
 .auto-relax { padding-left: 24px; }
 .auto-deadline { font-size: 12px; }
 .script-workbench { margin-block-end: var(--vac-stack-gap); }

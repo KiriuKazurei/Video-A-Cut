@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Card, Checkbox, Flex, Form, Input, InputNumber, List, Radio, Space, Tag, Typography } from 'antd';
 import { skillApi } from '../skillApi';
-import { api } from '../api';
+import { api, ingestApi } from '../api';
 import { useSequenceEditor } from '../sequenceEditor';
 import { useProjectWorkspace } from '../projectWorkspace';
 import { timelineApi } from '../timelineApi';
@@ -14,6 +14,8 @@ import { drawRoute, engineForSkill, isDrawEntrySkill } from '../drawContracts';
 import { Monitor, formatSeconds, type PreviewSource } from './Monitor';
 import { ProtectedError } from './HumanSessionControl';
 import { ValueSelect, errorText } from './ui';
+import { importRootLines } from '../autoRun';
+import { ImportRootGrantList } from './ImportRootGrant';
 import {
   FLOW_LABEL, PAUSE_REASON_LABEL, READONLY_TOOL_ACTIONS, RUN_STATE_LABEL,
   historyMoves, isHumanUnlockRequired, isVersionConflict, newIdempotencyKey,
@@ -38,6 +40,7 @@ export function SkillRunModule({ navigate, active = true }: { navigate: (state: 
   const [frames, setFrames] = useState<number | null>(null);
   const [profileId, setProfileId] = useState('');
   const profiles = useQuery({ queryKey: ['processing-profiles'], queryFn: api.listProfiles });
+  const importRoots = useQuery({ queryKey: ['ingest', 'roots'], queryFn: ingestApi.roots, enabled: active && Boolean(projectId) });
   const selectedProfile = profiles.data?.find(item => item.profile_id === profileId);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -281,7 +284,9 @@ export function SkillRunModule({ navigate, active = true }: { navigate: (state: 
           <span>抽帧上限</span><InputNumber aria-label="抽帧上限" min={1} max={48} value={frames ?? undefined} onChange={(value) => setFrames(value)} placeholder="24" />
         </Space>
         <Form.Item label="处理预设" style={{ marginBottom: 0 }}><ValueSelect<string> aria-label="运行处理预设" value={profileId} onChange={setProfileId} options={[{ value: '', label: '未指定' }, ...(profiles.data ?? []).map(item => ({ value: item.profile_id, label: `${item.name} · v${item.revision}` }))]} /></Form.Item>
-        <Typography.Text type="secondary">资源来自当前工程，服务商调用使用设置中的统一配置。</Typography.Text>
+        <Typography.Text type="secondary">资源来自当前工程，服务商调用使用设置中的统一配置。创建运行时冻结下面列出的导入根；之后新增的根目录不计入这次授权。</Typography.Text>
+        {importRoots.isError ? <Alert type="error" showIcon message="读取导入根失败" /> : null}
+        {importRoots.isSuccess ? <ImportRootGrantList lines={importRootLines(importRoots.data?.roots)} /> : null}
         <Space wrap>
           <Button type="primary" disabled={!selectedSkill?.execution_modes.includes(mode) || !goal.trim() || !visible.data?.confirmed} loading={action.isPending} onClick={create}>创建运行</Button>
           {isDrawEntrySkill(skillId) && <Button onClick={() => navigate(drawRoute({ project: projectId, engine: engineForSkill(skillId), focus: 'canvas', slot: 'slot-title' }))}>打开绘制</Button>}

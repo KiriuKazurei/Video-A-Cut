@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/ingest"
@@ -20,8 +21,19 @@ import (
 )
 
 // errImportApproval pauses the run until a person imports the file or places it
-// on the configured allow-list. It is not a revoked grant.
+// in a root this run already authorized. It is not a revoked grant.
 var errImportApproval = fmt.Errorf("asset import requires user approval: %w", model.ErrInvalidState)
+
+func importApprovalDecision(name string, bytes int64) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{
+		"imported": false, "deduped": false,
+		"decision": map[string]any{
+			"kind": "approve_asset_import", "code": "outside_authorized_scope",
+			"name": name, "bytes": bytes,
+			"message": "该文件不在本任务已授权的导入根或工程素材内。请用户在 VAC 资源工作区导入后，用新的幂等键重试。",
+		},
+	})
+}
 
 var libraryEntryID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -69,14 +81,56 @@ func resourceBySHA(list []project.Resource, sha string) (project.Resource, bool)
 	return project.Resource{}, false
 }
 
-// allowlistedImportPath accepts a regular file inside a configured ingest root.
-// A path that resolves into a root only by crossing a symlink is rejected.
-func (s *Service) allowlistedImportPath(abs string) (string, bool, error) {
+// snapshotImportRoots freezes the directories configured at this moment.
+// The audit detail keeps the normalized path; the grant stored on the run keeps only its hash.
+func (s *Service) snapshotImportRoots() ([]skill.ImportRootGrant, string) {
+	roots := append([]ingest.Root(nil), s.ingest.roots...)
+	sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
+	if len(roots) == 0 {
+		return []skill.ImportRootGrant{}, "import_roots=none"
+	}
+	grants := make([]skill.ImportRootGrant, 0, len(roots))
+	parts := make([]string, 0, len(roots))
+	for _, root := range roots {
+		normalized := ingest.NormalizeRootPath(root.Path)
+		sum := sha256.Sum256([]byte(normalized))
+		hash := hex.EncodeToString(sum[:])
+		grants = append(grants, skill.ImportRootGrant{ID: root.ID, Name: root.Name, PathSHA: hash})
+		parts = append(parts, root.ID+"|"+root.Name+"|"+normalized+"|"+hash)
+	}
+	return grants, "import_roots=" + strings.Join(parts, ",")
+}
+
+func rootAuthorized(root ingest.Root, grants []skill.ImportRootGrant) bool {
+	sum := sha256.Sum256([]byte(ingest.NormalizeRootPath(root.Path)))
+	hash := hex.EncodeToString(sum[:])
+	for _, grant := range grants {
+		if grant.ID == root.ID && grant.PathSHA == hash {
+			return true
+		}
+	}
+	return false
+}
+
+func modelImportRoots(grants []skill.ImportRootGrant) []model.AuthorizedImportRoot {
+	out := make([]model.AuthorizedImportRoot, 0, len(grants))
+	for _, grant := range grants {
+		out = append(out, model.AuthorizedImportRoot{ID: grant.ID, Name: grant.Name, PathSHA: grant.PathSHA})
+	}
+	return out
+}
+
+// allowlistedImportPath accepts a regular file inside an import root this run
+// froze at start. A root configured later, or a path that crosses a symlink, is not allow-listed.
+func (s *Service) allowlistedImportPath(abs string, grants []skill.ImportRootGrant) (string, bool, error) {
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", false, err
 	}
 	for _, root := range s.ingest.roots {
+		if !rootAuthorized(root, grants) {
+			continue
+		}
 		base, err := filepath.EvalSymlinks(root.Path)
 		if err != nil {
 			continue
@@ -249,6 +303,13 @@ func (s *Service) importSkillAsset(ctx context.Context, r *skill.Run, args json.
 		if err != nil {
 			return nil, err
 		}
+		if !rootAuthorized(root, r.ImportRoots) {
+			decision, err := importApprovalDecision(filepath.Base(req.RelativePath), 0)
+			if err != nil {
+				return nil, err
+			}
+			return decision, fmt.Errorf("outside_authorized_scope: %w", errImportApproval)
+		}
 		source, err := ingest.ResolveSource(root, req.RelativePath)
 		if err != nil {
 			return nil, err
@@ -286,19 +347,12 @@ func (s *Service) importSkillAsset(ctx context.Context, r *skill.Run, args json.
 			}
 			return json.Marshal(skillAssetView(existing, false, true, r.VisibleSHA))
 		}
-		allowed, ok, err := s.allowlistedImportPath(abs)
+		allowed, ok, err := s.allowlistedImportPath(abs, r.ImportRoots)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			decision, err := json.Marshal(map[string]any{
-				"imported": false, "deduped": false,
-				"decision": map[string]any{
-					"kind": "approve_asset_import", "code": "outside_authorized_scope",
-					"name": filepath.Base(abs), "bytes": info.Size(),
-					"message": "该文件不在已授权的工程素材或导入白名单内。请用户在 VAC 资源工作区导入，或把文件放入已配置的导入根目录后，用新的幂等键重试。",
-				},
-			})
+			decision, err := importApprovalDecision(filepath.Base(abs), info.Size())
 			if err != nil {
 				return nil, err
 			}

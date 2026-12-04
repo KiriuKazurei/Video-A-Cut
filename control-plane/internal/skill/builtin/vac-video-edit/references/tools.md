@@ -53,7 +53,7 @@
 | `media.list` | `{}` | 冻结素材 `{id,asset_id,name,in,out,sha256}`；源窗口单位秒 |
 | `media.get_frames` | `{media_id?,every?,interval_seconds?,threshold?,coverage_seconds?}` | `{frames,strategy}`；每帧有ID、源pts、SHA。every 1–30，间隔.25–30秒，阈值.001–1，覆盖1–120秒；按预算定向抽取 |
 | `sequence.frames` | `{frames:[int],sequence_id?,sequence_revision?,content_version?}` | 当前任务序列上已合成的节目帧。1–48 个不重复的非负整数帧，计入同一帧预算，超预算暂停且不截断。再用 `artifacts.get` 看 PNG。策略为 `sequence:<content_version>` |
-| `assets.import` | `{path}` 或 `{root_id,relative_path}` 或 `{library_id,library_version?}` | 三选一。白名单根目录或工程中已有文件会导入或按 SHA-256 去重，并把该视频/音频补进本任务冻结可见集。范围外路径返回 `approve_asset_import` 决策并暂停，不复制文件。`library_id` 留给以后的内置库条目，当前条目尚未发布 |
+| `assets.import` | `{path}` 或 `{root_id,relative_path}` 或 `{library_id,library_version?}` | 三选一。只有本任务开始时冻结的导入根，或工程中已有文件，会导入或按 SHA-256 去重，并把该视频/音频补进冻结可见集。之后新增的根目录和其他路径都返回 `approve_asset_import` 并暂停，不复制文件。`library_id` 留给以后的内置库条目，当前条目尚未发布 |
 | `media.transcribe` | `{media_id}` | 词级 transcript 与 artifact；需配置提供方/本地依赖，缺失不静默换云 |
 | `summaries.get` | `{}` | 已存 summary 或 null |
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |

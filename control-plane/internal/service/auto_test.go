@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/ingest"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/preparation"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
@@ -159,6 +160,52 @@ func (e *autoEnv) atSceneReview(t *testing.T, brief string, conf [2]float64) (mo
 		t.Fatal(err)
 	}
 	return now, view
+}
+
+func TestAutoAuthorizationFreezesImportRoots(t *testing.T) {
+	env := newAutoEnv(t, false)
+	dir := t.TempDir()
+	if err := env.svc.ConfigureIngest([]ingest.Root{{ID: "media", Name: "素材目录", Path: dir}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	notice, err := env.svc.AutoNoticeFor(t.Context(), env.profile.ProfileID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRoot, sawNone, sawScript bool
+	for _, grant := range notice.Grants {
+		switch grant.Code {
+		case "import_root:media":
+			sawRoot = grant.Label == "media：素材目录"
+		case "import_roots_none":
+			sawNone = true
+		case "script_finalize":
+			sawScript = true
+		}
+	}
+	if !sawRoot || sawNone || !sawScript {
+		t.Fatalf("notice grants: %+v", notice.Grants)
+	}
+	run, view := env.start(t, "freeze roots")
+	if len(view.Scope.ImportRoots) != 1 || view.Scope.ImportRoots[0].ID != "media" || view.Scope.ImportRoots[0].PathSHA == "" {
+		t.Fatalf("scope roots: %+v", view.Scope.ImportRoots)
+	}
+	detail := ""
+	for _, row := range auditActions(t, env.svc)["auto.authorize"] {
+		if row.Target == run.RunID {
+			detail = row.Detail
+		}
+	}
+	if !strings.Contains(detail, "media|素材目录|"+ingest.NormalizeRootPath(dir)+"|"+view.Scope.ImportRoots[0].PathSHA) {
+		t.Fatalf("authorize audit: %s", detail)
+	}
+	if err = env.svc.ConfigureIngest([]ingest.Root{{ID: "later", Name: "后来", Path: t.TempDir()}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	again, err := env.svc.GetAuto(t.Context(), run.RunID)
+	if err != nil || len(again.Scope.ImportRoots) != 1 || again.Scope.ImportRoots[0].ID != "media" {
+		t.Fatalf("started run widened: %+v %v", again.Scope.ImportRoots, err)
+	}
 }
 
 func auditActions(t *testing.T, svc *service.Service) map[string][]model.AuditLog {
