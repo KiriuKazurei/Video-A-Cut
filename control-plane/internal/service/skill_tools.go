@@ -324,6 +324,11 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 		if req.SequenceID != r.SequenceID || r.SequenceID == "" {
 			return nil, model.ErrForbidden
 		}
+		if s.WorkspaceEnabled() {
+			if err := skillEditStaysInSnapshot(snap, req.Command); err != nil {
+				return nil, err
+			}
+		}
 		if len(r.CodeTargets) > 0 && len(req.Command.Operations) != 1 {
 			return nil, model.ErrArgument
 		}

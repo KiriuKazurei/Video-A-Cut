@@ -133,15 +133,9 @@ func (s *Service) synthesizeSkillVoice(ctx context.Context, r *skill.Run, args j
 	if r.ProjectID != s.CurrentProjectID() {
 		return nil, fmt.Errorf("工程已切换，旁白未导入: %w", model.ErrConflict)
 	}
-	resource, err := s.importGeneratedAudio(ctx, r.ProjectID, output, name)
+	resource, err := s.commitGeneratedNarration(ctx, r, output, name, result.Duration)
 	if err != nil {
 		return nil, err
-	}
-	if !finiteScriptTime(resource.Out) || resource.Out <= 0 || resource.Out > 600 {
-		return nil, fmt.Errorf("旁白时长无效: %w", model.ErrInvalidState)
-	}
-	if result.Duration > 0 && (result.Duration > resource.Out+0.5 || resource.Out > result.Duration+0.5) {
-		return nil, fmt.Errorf("旁白时长与文件不一致: %w", model.ErrInvalidState)
 	}
 	remove = false
 	return json.Marshal(map[string]any{
@@ -152,7 +146,17 @@ func (s *Service) synthesizeSkillVoice(ctx context.Context, r *skill.Run, args j
 	})
 }
 
-func (s *Service) importGeneratedAudio(ctx context.Context, projectID, path, name string) (project.Resource, error) {
+func narrationDurationOK(probed project.Resource, reported float64) error {
+	if probed.Kind != "audio" || !finiteScriptTime(probed.Out) || probed.Out <= 0 || probed.Out > 600 {
+		return fmt.Errorf("旁白时长无效: %w", model.ErrInvalidState)
+	}
+	if reported > 0 && (reported > probed.Out+0.5 || probed.Out > reported+0.5) {
+		return fmt.Errorf("旁白时长与文件不一致: %w", model.ErrInvalidState)
+	}
+	return nil
+}
+
+func (s *Service) commitGeneratedNarration(ctx context.Context, run *skill.Run, path, name string, reported float64) (project.Resource, error) {
 	var resource project.Resource
 	w := s.workspace
 	if w == nil {
@@ -162,29 +166,103 @@ func (s *Service) importGeneratedAudio(ctx context.Context, projectID, path, nam
 		return resource, err
 	}
 	defer w.op.Unlock()
-	if projectID != s.CurrentProjectID() {
+	if run.ProjectID != s.CurrentProjectID() {
 		return resource, model.ErrNotFound
 	}
+	// Probe before any project, asset, or snapshot write.
 	resource, err := s.inspectResource(ctx, path)
 	if err != nil {
 		return resource, err
 	}
-	if resource.Kind != "audio" {
-		return resource, fmt.Errorf("旁白不是音频: %w", model.ErrInvalidState)
+	if err = narrationDurationOK(resource, reported); err != nil {
+		return resource, err
 	}
 	resource.Name = name
 	resource.AssetID = resource.ID
-	if err = s.materializeResource(ctx, resource, projectID); err != nil {
+	if resource.Metadata == nil {
+		resource.Metadata = map[string]any{}
+	}
+	resource.Metadata["agent_generated"] = true
+	if err = s.materializeResourceApproved(ctx, resource, run.ProjectID, false); err != nil {
 		return resource, err
 	}
 	w.mu.Lock()
+	previousDirty := w.dirty
 	w.document.Resources = append(w.document.Resources, resource)
 	w.dirty = true
 	w.mu.Unlock()
-	s.rememberResourceEdit(nil, resource)
-	if err = s.refreshProjectMedia(ctx); err != nil {
+	if err = s.attachGeneratedNarration(ctx, run, resource); err != nil {
+		w.mu.Lock()
+		if n := len(w.document.Resources); n > 0 && w.document.Resources[n-1].ID == resource.ID {
+			w.document.Resources = w.document.Resources[:n-1]
+		}
+		w.dirty = previousDirty
+		w.mu.Unlock()
+		s.removeGeneratedAsset(ctx, run.ProjectID, resource.ID)
 		return resource, err
 	}
-	s.publish("resource.changed", map[string]any{"project_id": projectID, "resource_id": resource.ID})
+	s.rememberResourceEdit(nil, resource)
+	s.publish("resource.changed", map[string]any{"project_id": run.ProjectID, "resource_id": resource.ID})
 	return resource, nil
+}
+
+func (s *Service) attachGeneratedNarration(ctx context.Context, run *skill.Run, resource project.Resource) error {
+	var snap harnessSnapshot
+	if err := s.st.SkillSnapshot(ctx, run.ID, &snap); err != nil {
+		return err
+	}
+	snap.Generated = append(snap.Generated, skill.Media{
+		Kind: "audio", ID: resource.ID, AssetID: resource.ID, Name: resource.Name,
+		In: 0, Out: resource.Out, SHA: resource.Source.SHA256,
+	})
+	return s.st.ReplaceSkillSnapshot(ctx, run.ID, snap)
+}
+
+func (s *Service) removeGeneratedAsset(ctx context.Context, projectID, id string) {
+	_, _ = s.st.DB().ExecContext(ctx, "DELETE FROM assets WHERE asset_id=?", id)
+	dir, err := s.harnessDirectory(filepath.Join("projects", projectID, "references", id))
+	if err == nil {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+func (s *Service) generatedMediaIntact(projectID string, m skill.Media) error {
+	r, err := s.ProjectResource(projectID, m.ID)
+	if err != nil || r.Removed || r.Missing || r.Kind != m.Kind {
+		return fmt.Errorf("本任务生成的素材已变化: %w", model.ErrConflict)
+	}
+	sum, err := sequenceFileDigest(r.Source.OriginalPath)
+	if err != nil || sum != m.SHA || !finiteScriptTime(r.Out) || r.Out+1e-3 < m.Out || m.Out+1e-3 < r.Out {
+		return fmt.Errorf("本任务生成的素材已变化: %w", model.ErrConflict)
+	}
+	return nil
+}
+
+func skillEditStaysInSnapshot(snap harnessSnapshot, cmd project.Command) error {
+	allowed := map[string]bool{}
+	for _, m := range append(append([]skill.Media{}, snap.Media...), snap.Generated...) {
+		if m.ID != "" {
+			allowed[m.ID] = true
+		}
+		if m.AssetID != "" {
+			allowed[m.AssetID] = true
+		}
+	}
+	for _, op := range cmd.Operations {
+		ids := []string{}
+		if op.ResourceID != "" {
+			ids = append(ids, op.ResourceID)
+		}
+		for _, clip := range op.Clips {
+			if clip.ResourceID != "" {
+				ids = append(ids, clip.ResourceID)
+			}
+		}
+		for _, id := range ids {
+			if !allowed[id] {
+				return fmt.Errorf("素材不在本任务冻结范围内: %w", model.ErrForbidden)
+			}
+		}
+	}
+	return nil
 }

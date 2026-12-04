@@ -340,6 +340,11 @@ func (s *Service) checkSkillRun(ctx context.Context, r skill.Run) (harnessSnapsh
 				return snap, model.ErrConflict
 			}
 		}
+		for _, generated := range snap.Generated {
+			if err = s.generatedMediaIntact(r.ProjectID, generated); err != nil {
+				return snap, err
+			}
+		}
 	}
 	if snap.Package.SHA != r.SkillSHA || packageSHA(snap.Package) != r.SkillSHA {
 		return snap, model.ErrConflict

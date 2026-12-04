@@ -57,7 +57,7 @@
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |
 | `scripts.propose` | `{body,segments:[{media_id,start,end,narration,subtitles_enabled?}],subtitles,references?}` | 按段提出计划，由任务Agent确认并继续；1–20段，每段.1–120源秒；正文空行分段与segments对应 |
 | `scripts.voice` | `{segment_index,enabled,settings,offset_seconds?,accept_external?}` | 扁平计划的段配音设置；也可用公开 `skill_runs.edit action:voice`。`scripts.propose` 会清掉提案里的配音字段。settings依据当前声音合同/配置，不猜提供方和模板 |
-| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前 SAPI / StepFun 在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name}`。再用 `timeline.edit` 的 `clip.insert` 放到音轨。不写扁平计划的 voice 字段，不接受文件路径 |
+| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前 SAPI / StepFun 在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name}`。该资源不标为人工批准，也不写入工程已确认可见集；只加入本任务冻结快照。再用 `timeline.edit` 的 `clip.insert` 放到音轨。快照以外的素材会被拒绝。不写扁平计划的 voice 字段，不接受文件路径 |
 | `renders.create` | `{}` | 该确定计划版本的MP4和Premiere包，不能含待处理 edit_request |
 | `renders.inspect` | `{}` | 当前计划检查与首/尾/切点帧ID；质量状态 passed/failed/not_checked，黑屏/静音为提示 |
 | `artifacts.list` | `{}` | 已登记产物ID/名称/类型/大小/SHA/plan_version |

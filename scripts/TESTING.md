@@ -123,6 +123,8 @@ Windows Tauri production overlay 的 frontendDist 使用相对 desktop 目录的
 - webui：`npx tsc --noEmit`、`npm run test:unit`、`npm run lint:style` 通过。单测包含导出预设请求。没有在浏览器里打开导出页点击导出。
 - 测试生成物在 `.run-data/tests/0.6.0`，本轮统计 `.run-data` 约 44,053,273 字节，低于 500 MiB，未做清理。
 
+G1 复查后补测：`TestGeneratedNarrationStaysOutsideConfirmedSetAndInsideTheRun` 用假 TTS 证明成功合成不标 `HumanApproved`、不改 `ConfirmedSHA`，资源进入本任务 `generated` 快照，`timeline.edit` 能插入该资源并拒绝快照外的资源；时长不一致时不留下资源、资产或 EDL。补跑 `internal/skill` 通过；在补齐 timeline-cli 依赖和 `python`→`python3` 后，`TestDrawRT`、`TestMixedEditMCPPreviewAndSourceFinishWithoutStandaloneRender` 以及受影响的 service 绘制/脚本/旁白用例通过。`go vet` 覆盖 skill、mcpserver、service、store，通过。`TestPreviewRealWorkerChain`、`TestVariantRealWorkerChain` 仍是既有环境失败，未改。
+
 ## 0.6.0 内容更新与版本对齐（2026-11-15 VERSION060）
 
 源码版本从 0.5.3 升至 0.6.0。基线 `b135ad0` 已包含统一视觉设计语言（强调色 #5492FF、轨道与片段颜色、布局疏密及设计语言文档）。本次只对齐应用、锁文件、MCP、操作 Skill 与文档中的当前版本，没有新的安装包、原生计时或全量回归。0.5.3 及更早的证据仍按原记录使用。
