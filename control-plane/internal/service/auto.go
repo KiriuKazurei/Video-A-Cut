@@ -207,6 +207,13 @@ func (s *Service) AutoNoticeFor(ctx context.Context, profileID string, revision 
 		{Code: "visible_set", Label: "当前 Agent 可见素材（逐项列在 visible_assets）"},
 		{Code: "script_finalize", Label: "脚本定稿：仅限上面列出的可见素材"},
 	}
+	roots, _ := s.snapshotImportRoots()
+	if len(roots) == 0 {
+		view.Grants = append(view.Grants, AuthorizationGrant{Code: "import_roots_none", Label: "本次没有配置导入根"})
+	}
+	for _, root := range roots {
+		view.Grants = append(view.Grants, AuthorizationGrant{Code: "import_root:" + root.ID, Label: root.ID + "：" + root.Name})
+	}
 	return view, nil
 }
 
@@ -288,6 +295,7 @@ type autoStart struct {
 	requestHash  string
 	visibleSHA   string
 	visibleIDs   []string
+	importDetail string
 }
 
 // StartAutoRun authorizes and starts an unattended run on a prepared profile.
@@ -343,6 +351,8 @@ func (s *Service) StartAutoRun(ctx context.Context, actor string, in AutoRunRequ
 	scope.VisibleSetSHA = vis.SHA
 	scope.VisibleAssetIDs = append([]string(nil), vis.IDs...)
 	scope.ScriptFinalize = true
+	importRoots, importDetail := s.snapshotImportRoots()
+	scope.ImportRoots = modelImportRoots(importRoots)
 	// Host tools are checked outside the write transaction, as in
 	// StartPreparedWorkflow; governance, consent and worker capability are
 	// rechecked inside it.
@@ -365,7 +375,7 @@ func (s *Service) StartAutoRun(ctx context.Context, actor string, in AutoRunRequ
 		brief: brief, briefSHA: briefSHA, scope: scope, noticeSHA: wantNotice, grantConsent: external,
 		profile: p, profileSHA: sha,
 		requestHash: briefSHA + "|" + hex.EncodeToString(scopeSum[:]) + "|" + wantNotice + "|" + vis.SHA,
-		visibleSHA:  vis.SHA, visibleIDs: vis.IDs,
+		visibleSHA:  vis.SHA, visibleIDs: vis.IDs, importDetail: importDetail,
 	}
 	run, err := s.startWorkflow(ctx, actor, in.AssetID, in.RevisionID, in.IdempotencyKey, p.ContentMode, &prepared, auto)
 	if err != nil {
@@ -397,11 +407,11 @@ func (s *Service) insertAutoOverlay(ctx context.Context, tx *store.Store, actor 
 		"notice_sha256": overlay.NoticeSHA256, "brief_sha256": overlay.BriefSHA256, "external_egress": a.scope.ExternalEgress,
 		"thresholds": a.scope.Thresholds, "relaxed_thresholds": a.scope.RelaxedThresholds,
 		"visible_set_sha": a.scope.VisibleSetSHA, "visible_asset_ids": a.scope.VisibleAssetIDs,
-		"script_finalize": a.scope.ScriptFinalize})
+		"script_finalize": a.scope.ScriptFinalize, "import_roots": a.scope.ImportRoots})
 	if err := tx.InsertAutoDecision(ctx, model.AutoDecision{RunID: run.RunID, Kind: model.AutoDecisionAuthorize, Actor: actor, Basis: basis, CreatedAt: now}); err != nil {
 		return err
 	}
-	return auditTx(ctx, tx, actor, "auto.authorize", run.RunID, "profile="+overlay.ProfileID+" notice_sha256="+overlay.NoticeSHA256)
+	return auditTx(ctx, tx, actor, "auto.authorize", run.RunID, "profile="+overlay.ProfileID+" notice_sha256="+overlay.NoticeSHA256+" "+a.importDetail)
 }
 
 // GetAuto returns the auto-run view of a run, or ErrNotFound for a run that

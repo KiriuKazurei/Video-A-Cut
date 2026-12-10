@@ -83,6 +83,15 @@ type Plan struct {
 	FinalizedBy string              `json:"finalized_by,omitempty"`
 	FinalizedAt *time.Time          `json:"finalized_at,omitempty"`
 }
+
+// ImportRootGrant is one ingest root a person authorized for assets.import.
+// PathSHA is the normalized directory, so a later path change does not keep the grant.
+type ImportRootGrant struct {
+	ID      string `json:"root_id"`
+	Name    string `json:"name"`
+	PathSHA string `json:"path_sha256"`
+}
+
 type Budget struct {
 	MaxSteps   int `json:"max_steps,omitempty"`
 	MaxSeconds int `json:"max_seconds,omitempty"`
@@ -118,6 +127,7 @@ type Run struct {
 	Mode                    string                     `json:"execution_mode"`
 	Flow                    string                     `json:"flow"`
 	VisibleSHA              string                     `json:"visible_set_sha"`
+	ImportRoots             []ImportRootGrant          `json:"import_roots,omitempty"` // frozen at start; a later root is outside this grant
 	State                   string                     `json:"state"`
 	Reason                  string                     `json:"reason,omitempty"`
 	Owner                   string                     `json:"owner"`

@@ -39,7 +39,9 @@
     "draw.get_frame",
     "draw.import",
     "draw.capabilities",
-    "draw.preview"
+    "draw.preview",
+    "sequence.frames",
+    "assets.import"
   ],
   "permissions": [
     "project_media",

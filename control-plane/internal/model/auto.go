@@ -103,6 +103,14 @@ type AutoFeedbackItem struct {
 	Threshold *float64 `json:"threshold,omitempty"`
 }
 
+// AuthorizedImportRoot is one import directory frozen into an authorization.
+// PathSHA identifies the normalized directory without sending the path to the browser.
+type AuthorizedImportRoot struct {
+	ID      string `json:"root_id"`
+	Name    string `json:"name"`
+	PathSHA string `json:"path_sha256"`
+}
+
 // AutoScope is what a human authorized. It can be narrowed after creation but
 // never widened; widening needs a new authorization.
 type AutoScope struct {
@@ -129,9 +137,12 @@ type AutoScope struct {
 	VisibleAssetIDs []string `json:"visible_asset_ids,omitempty"`
 	// ScriptFinalize records that the same authorization covers script finalization
 	// for that visible set. It is additive: older scope JSON omits it.
-	ScriptFinalize bool   `json:"script_finalize,omitempty"`
-	ScriptID       string `json:"script_id,omitempty"`
-	ScriptVersion  int    `json:"script_version,omitempty"`
+	ScriptFinalize bool `json:"script_finalize,omitempty"`
+	// ImportRoots is the ingest roots this authorization listed. Older scope JSON
+	// omits it. A root added after start is not part of this grant.
+	ImportRoots   []AuthorizedImportRoot `json:"import_roots,omitempty"`
+	ScriptID      string                 `json:"script_id,omitempty"`
+	ScriptVersion int                    `json:"script_version,omitempty"`
 }
 
 // WorkflowAuto is the auto-run overlay of one workflow run.

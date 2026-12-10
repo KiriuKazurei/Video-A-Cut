@@ -10,8 +10,9 @@ import type { ProcessingProfile } from '../preparation';
 import type { WorkflowRun } from '../types';
 import {
   HIGH_SCORE_DEFAULT, HIGH_SCORE_FLOOR, autoDecisionBody, autoErrorText, autoPanelModel, autoPolling, autoPreflightBlockers, autoSteps,
-  bandLabel, buildAutoRunBody, canStartAuto, decisionHeadline, decisionHoldLabel, deliveryNote, noteAutoMissing, noteAutoPresent, reasonLines, shouldRequestAuto, type AutoView
+  bandLabel, buildAutoRunBody, canStartAuto, decisionHeadline, decisionHoldLabel, deliveryNote, importRootGrants, noteAutoMissing, noteAutoPresent, reasonLines, shouldRequestAuto, type AutoView
 } from '../autoRun';
+import { ImportRootGrantList } from './ImportRootGrant';
 import { ValueSelect } from './ui';
 
 /** 当前流程的自动模式视图。普通（非自动）流程后端回 404：按「不是自动模式」处理，不当作错误；记下之后不再请求。 */
@@ -249,12 +250,13 @@ export function AutoRunStart({ assetId, onStarted, onGoSettings }: {
             <div>
               <Typography.Text strong>本次运行内容</Typography.Text>
               <ul className="auto-grant-list">
-                {(notice.data.grants ?? []).map((grant) => <li key={grant.code}>{grant.label}</li>)}
+                {(notice.data.grants ?? []).filter((grant) => grant.code === 'visible_set' || grant.code === 'script_finalize').map((grant) => <li key={grant.code}>{grant.label}</li>)}
                 {(notice.data.visible_assets ?? []).filter((item) => item.agent_visible).map((item) => (
                   <li key={item.asset_id}>{item.asset_id}：已入库，Agent 可见</li>
                 ))}
                 {(notice.data.visible_assets ?? []).filter((item) => item.agent_visible).length === 0 && <li>当前没有 Agent 可见素材</li>}
               </ul>
+              <ImportRootGrantList lines={importRootGrants(notice.data.grants)} />
             </div>
           </Flex>} />
       )}

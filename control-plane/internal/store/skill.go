@@ -187,7 +187,7 @@ func (s *Store) PutSkillSnapshot(ctx context.Context, id string, in any) error {
 	return err
 }
 
-// ReplaceSkillSnapshot updates the frozen snapshot of an existing run.
+// ReplaceSkillSnapshot updates the frozen media snapshot for one existing run.
 func (s *Store) ReplaceSkillSnapshot(ctx context.Context, id string, in any) error {
 	raw, err := json.Marshal(in)
 	if err != nil {

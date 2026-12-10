@@ -16,6 +16,17 @@ export interface AuthorizationGrant {
   label: string;
 }
 
+/** Lines for the import-root grant. Empty configuration is its own line, not a hidden omission. */
+export function importRootLines(roots: { root_id: string; name: string }[] | null | undefined): AuthorizationGrant[] {
+  const rows = [...(roots ?? [])].sort((a, b) => a.root_id.localeCompare(b.root_id));
+  if (rows.length === 0) return [{ code: 'import_roots_none', label: '本次没有配置导入根' }];
+  return rows.map((root) => ({ code: `import_root:${root.root_id}`, label: `${root.root_id}：${root.name || root.root_id}` }));
+}
+
+export function importRootGrants(grants: AuthorizationGrant[] | null | undefined): AuthorizationGrant[] {
+  return (grants ?? []).filter((grant) => grant.code === 'import_roots_none' || grant.code.startsWith('import_root:'));
+}
+
 export interface AutoNotice {
   profile_id: string;
   revision: number;

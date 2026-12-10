@@ -58,6 +58,8 @@
 |---|---|---|
 | `media.list` | `{}` | 冻结素材 `{id,asset_id,name,in,out,sha256}`；源窗口单位秒 |
 | `media.get_frames` | `{media_id?,every?,interval_seconds?,threshold?,coverage_seconds?}` | `{frames,strategy}`；每帧有ID、源pts、SHA。every 1–30，间隔.25–30秒，阈值.001–1，覆盖1–120秒；按预算定向抽取 |
+| `sequence.frames` | `{frames:[int],sequence_id?,sequence_revision?,content_version?}` | 当前任务序列上已合成的节目帧。1–48 个不重复的非负整数帧，计入同一帧预算，超预算暂停且不截断。再用 `artifacts.get` 看 PNG。策略为 `sequence:<content_version>` |
+| `assets.import` | `{path}` 或 `{root_id,relative_path}` 或 `{library_id,library_version?}` | 三选一。只有本任务开始时冻结的导入根，或工程中已有文件，会导入或按 SHA-256 去重，并把该视频/音频补进冻结可见集。之后新增的根目录和其他路径都返回 `approve_asset_import` 并暂停，不复制文件。`library_id` 留给以后的内置库条目，当前条目尚未发布 |
 | `media.transcribe` | `{media_id}` | 词级 transcript 与 artifact；需配置提供方/本地依赖，缺失不静默换云 |
 | `summaries.get` | `{}` | 已存 summary 或 null |
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |
@@ -70,7 +72,7 @@
 | `artifacts.get` | `{id}` | 帧返回原生MCP图片，必须实际看图；文字转录返回base64 JSON。帧上限16MiB，转录256KiB；不能当任意文件下载工具 |
 | `renders.review` | `{plan_version,frame_ids,verdict,issues}` | 先读取inspect的每张图；原顺序完整frame_ids。verdict passed/needs_changes，passed的issues必须为空；最多20条问题 |
 | `run.steps` | `{}` | 本任务工具结果与失败诊断；不提供人工历史 |
-| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列。`export` 省略或 `preset_id:program-native` 时复制当前节目预览。可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。局部代码任务以目标写入为准 |
+| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?,review?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列。`review:true` 时必须已用 `sequence.frames` 看过该 `content_version`，否则仍为 queued；省略 `review` 时直接交付。`export` 省略或 `preset_id:program-native` 时复制当前节目预览，可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。局部代码任务以目标写入为准 |
 
 ## 时间线与绘制
 
@@ -102,8 +104,8 @@
 
 计划 `plan.version` 另用于review/局部请求；`content_sha256` 是执行包摘要，不是成片SHA或序列content_version。
 
-网络超时：以同名、同参数、原幂等键重放确定是否已执行。参数错误：读取诊断、修正后使用新键。内容冲突：刷新全部相关版本并重新判断操作，不能仅替换版本号覆盖人工更改。依赖/Worker/超时失败：定位后修复可修复项，再resume；同一未修复失败不重复调用。取消/撤销授权不可恢复。默认预算按路线：轻量剪辑 48 步/1200 秒/36 帧，画面或混合（`visual_heavy`/`custom` 且非 draw）96/2400/64，绘制 128/3600/96。上限 192/7200/128。名称以 list、get、read、get_frames、get_frame、capabilities、steps、resolve 结尾的工具不计步；时间和帧预算仍计，其余工具失败也计 1 步。`skill_runs.get` 与工具响应里的 `run.budget_remaining` 是剩余步数、秒和帧。以实际 Run 为准；成片检查帧另有 48 上限。长思考期间无工具在途才发progress，phase为working/generating/checking/rendering，不上传模型文本。
+网络超时：以同名、同参数、原幂等键重放确定是否已执行。参数错误：读取诊断、修正后使用新键。内容冲突：刷新全部相关版本并重新判断操作，不能仅替换版本号覆盖人工更改。依赖/Worker/超时失败：定位后修复可修复项，再resume；同一未修复失败不重复调用。取消/撤销授权不可恢复。默认预算按路线：轻量剪辑 48 步/1200 秒/36 帧，画面或混合（`visual_heavy`/`custom` 且非 draw）96/2400/64，绘制 128/3600/96。上限 192/7200/128。`media.get_frames`、`draw.preview` 与 `sequence.frames` 共用帧预算；名称以 list、get、read、get_frames、get_frame、capabilities、steps、resolve 结尾的工具不计步；时间和帧预算仍计，其余工具失败也计 1 步。`skill_runs.get` 与工具响应里的 `run.budget_remaining` 是剩余步数、秒和帧。以实际 Run 为准；成片 `renders.inspect` 另有 48 帧上限。长思考期间无工具在途才发progress，phase为working/generating/checking/rendering，不上传模型文本。
 
 ## 仅桌面 UI 人工操作边界
 
-工程新建/打开/保存/关闭、本地素材导入（Ingest）、Shotcraft 模板管理、ASS 样式可视化编辑、模型供应商与处理档位配置、系统诊断和人工 Undo/Redo 仅在 VAC 桌面端操作，不暴露 MCP 工具；遇到前置缺失时明确提示用户在桌面端完成。
+工程新建/打开/保存/关闭、Shotcraft 模板管理、ASS 样式可视化编辑、模型供应商与处理档位配置、系统诊断和人工 Undo/Redo 仅在 VAC 桌面端操作，不暴露 MCP 工具（受控白名单目录内的素材可通过 `assets.import` 导入，白名单外仍需用户在桌面端授权或导入）；遇到前置缺失时明确提示用户在桌面端完成。

@@ -177,6 +177,29 @@ test('non-auto run: stop requesting after a 404, and resume if it is actually au
   resetAutoPresence();
 });
 
+test('import roots are a separate authorization item', async () => {
+  const { importRootLines, importRootGrants } = await import('./src/autoRun.ts');
+  assert.deepEqual(importRootLines([]), [{ code: 'import_roots_none', label: '本次没有配置导入根' }]);
+  assert.deepEqual(importRootLines([{ root_id: 'media', name: '素材目录' }]), [{ code: 'import_root:media', label: 'media：素材目录' }]);
+  const split = importRootGrants([
+    { code: 'visible_set', label: '当前 Agent 可见素材' },
+    { code: 'script_finalize', label: '脚本定稿' },
+    { code: 'import_root:media', label: 'media：素材目录' },
+  ]);
+  assert.deepEqual(split.map((row) => row.code), ['import_root:media']);
+  const { createElement } = await import('react');
+  const { renderToString } = await import('react-dom/server');
+  const { ImportRootGrantList } = await import('./src/components/ImportRootGrant.ts');
+  const html = renderToString(createElement(ImportRootGrantList, { lines: importRootLines([{ root_id: 'media', name: '素材目录' }]) }));
+  assert.match(html, /data-testid="auto-import-roots"/);
+  assert.match(html, /导入根/);
+  assert.match(html, /media：素材目录/);
+  assert.doesNotMatch(html, /可见素材/);
+  assert.doesNotMatch(html, /脚本定稿/);
+  const empty = renderToString(createElement(ImportRootGrantList, { lines: [] }));
+  assert.match(empty, /本次没有配置导入根/);
+});
+
 test('errors become plain Chinese, never the backend sentence', () => {
   const e = (status, code, message) => Object.assign(new Error(message), { status, code });
   assert.match(autoErrorText(e(409, 'conflict', 'service: auto version conflict')), /刚刚发生了变化/);

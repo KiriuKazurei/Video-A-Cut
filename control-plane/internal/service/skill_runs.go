@@ -317,8 +317,9 @@ func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.Ru
 		if !currentPack.Enabled || currentPack.SHA != pack.SHA {
 			return model.ErrConflict
 		}
+		importRoots, importDetail := s.snapshotImportRoots()
 		now := s.autoNow()
-		r = skill.Run{CodeTargets: req.CodeTargets, CodeAction: req.CodeAction, Strategy: req.Strategy, ID: newID("skr"), ProjectID: p.ID, ProjectVersion: p.Version, SkillID: pack.ID, SkillSHA: pack.SHA, SkillVersion: pack.Version, Mode: req.Mode, Flow: p.Flow, VisibleSHA: view.SHA, State: "queued", Owner: actor, Version: 1, Budget: req.Budget, Goal: req.Goal, ProfileID: req.ProfileID, ProfileRevision: req.ProfileRevision, ProfileSHA: profileSHA, ExternalAuthorized: req.AcceptExternal || p.ExternalAuthorized, Frames: []skill.Frame{}, Artifacts: []skill.Artifact{}, CreatedAt: now, UpdatedAt: now}
+		r = skill.Run{CodeTargets: req.CodeTargets, CodeAction: req.CodeAction, Strategy: req.Strategy, ID: newID("skr"), ProjectID: p.ID, ProjectVersion: p.Version, SkillID: pack.ID, SkillSHA: pack.SHA, SkillVersion: pack.Version, Mode: req.Mode, Flow: p.Flow, VisibleSHA: view.SHA, ImportRoots: importRoots, State: "queued", Owner: actor, Version: 1, Budget: req.Budget, Goal: req.Goal, ProfileID: req.ProfileID, ProfileRevision: req.ProfileRevision, ProfileSHA: profileSHA, ExternalAuthorized: req.AcceptExternal || p.ExternalAuthorized, Frames: []skill.Frame{}, Artifacts: []skill.Artifact{}, CreatedAt: now, UpdatedAt: now}
 		r.TranscriptionAuthorized = (p.TranscriptionAuthorized && req.ProfileID == p.ProfileID && req.ProfileRevision == p.ProfileRevision) || (isHumanActor(actor) && req.AcceptTranscription)
 		if s.WorkspaceEnabled() {
 			r.TranscriptionAuthorized = true
@@ -340,7 +341,7 @@ func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.Ru
 		if e = tx.SkillRemember(ctx, scope, req.IdempotencyKey, hash, r.ID); e != nil {
 			return e
 		}
-		return auditTx(ctx, tx, actor, "skill.run.create", r.ID, pack.ID+"@"+pack.Version)
+		return auditTx(ctx, tx, actor, "skill.run.create", r.ID, pack.ID+"@"+pack.Version+" "+importDetail)
 	})
 	if err == nil {
 		s.publish("skill.run.changed", r)

@@ -31,7 +31,9 @@
     "artifacts.get",
     "run.finish",
     "run.steps",
-    "voice.synthesize"
+    "voice.synthesize",
+    "sequence.frames",
+    "assets.import"
   ],
   "permissions": [
     "project_media",
