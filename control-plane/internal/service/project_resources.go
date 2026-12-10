@@ -419,6 +419,12 @@ func (s *Service) UpdateProjectResource(ctx context.Context, projectID, id strin
 }
 
 func (s *Service) materializeResource(ctx context.Context, r project.Resource, projectID string) error {
+	return s.materializeResourceApproved(ctx, r, projectID, true)
+}
+
+// materializeResourceApproved writes the reference EDL. humanApproved is false
+// for Agent-generated media so it stays out of the confirmed visible set.
+func (s *Service) materializeResourceApproved(ctx context.Context, r project.Resource, projectID string, humanApproved bool) error {
 	if r.Draw != nil {
 		return nil
 	}
@@ -453,7 +459,7 @@ func (s *Service) materializeResource(ctx context.Context, r project.Resource, p
 		return err
 	}
 	if isNotFound(err) {
-		return s.st.CreateAsset(ctx, model.Asset{AssetID: r.AssetID, InputKind: model.InputKindEDLPackage, Status: model.AssetStatusIngested, AgentVisible: true, HumanApproved: true, AllowedAgents: []string{"recognizer", "narrator", "exporter", "ingester", "editor"}, Artifacts: map[string]string{"edl": artifact}})
+		return s.st.CreateAsset(ctx, model.Asset{AssetID: r.AssetID, InputKind: model.InputKindEDLPackage, Status: model.AssetStatusIngested, AgentVisible: true, HumanApproved: humanApproved, AllowedAgents: []string{"recognizer", "narrator", "exporter", "ingester", "editor"}, Artifacts: map[string]string{"edl": artifact}})
 	}
 	if a.Artifacts["edl"] == artifact {
 		return nil
@@ -541,7 +547,7 @@ func (s *Service) hydrateProject(ctx context.Context, doc *project.AvpDocument, 
 	p.Assets = []string{}
 	p.Visible = []string{}
 	for _, r := range doc.Resources {
-		if r.AssetID != "" {
+		if r.AssetID != "" && s.resourceInConfirmedSet(ctx, r) {
 			p.Assets = append(p.Assets, r.AssetID)
 			if !r.Removed && !r.Missing {
 				p.Visible = append(p.Visible, r.AssetID)
@@ -567,6 +573,21 @@ func (s *Service) hydrateProject(ctx context.Context, doc *project.AvpDocument, 
 	return nil
 }
 
+// resourceInConfirmedSet keeps ordinary resources in the confirmed set.
+// Agent-generated narration stays out until an existing human approval marks
+// the asset HumanApproved. That approval is audited; this function does not
+// grant it.
+func (s *Service) resourceInConfirmedSet(ctx context.Context, r project.Resource) bool {
+	if r.AssetID == "" {
+		return false
+	}
+	if generated, _ := r.Metadata["agent_generated"].(bool); !generated {
+		return true
+	}
+	a, err := s.st.GetAsset(ctx, r.AssetID)
+	return err == nil && a.HumanApproved
+}
+
 func (s *Service) refreshProjectMedia(ctx context.Context) error {
 	projectID := s.CurrentProjectID()
 	if projectID == "" {
@@ -580,7 +601,7 @@ func (s *Service) refreshProjectMedia(ctx context.Context) error {
 	p.Assets = []string{}
 	p.Visible = []string{}
 	for _, r := range list {
-		if r.AssetID != "" {
+		if r.AssetID != "" && s.resourceInConfirmedSet(ctx, r) {
 			p.Assets = append(p.Assets, r.AssetID)
 			if !r.Removed && !r.Missing {
 				p.Visible = append(p.Visible, r.AssetID)

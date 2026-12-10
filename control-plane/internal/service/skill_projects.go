@@ -63,7 +63,7 @@ func (s *Service) GetProject(ctx context.Context, id string) (skill.Project, err
 		}
 		p.Visible = []string{}
 		for _, resource := range resources {
-			if resource.AssetID != "" && !resource.Removed && !resource.Missing {
+			if resource.AssetID != "" && !resource.Removed && !resource.Missing && s.resourceInConfirmedSet(ctx, resource) {
 				p.Visible = append(p.Visible, resource.AssetID)
 			}
 		}
@@ -250,9 +250,10 @@ func (s *Service) mirrorProject(p skill.Project) error {
 }
 
 type harnessSnapshot struct {
-	Package skill.Package     `json:"skill"`
-	Media   []skill.Media     `json:"media"`
-	Paths   map[string]string `json:"paths"`
+	Package   skill.Package     `json:"skill"`
+	Media     []skill.Media     `json:"media"`
+	Paths     map[string]string `json:"paths"`
+	Generated []skill.Media     `json:"generated,omitempty"`
 }
 
 func (s *Service) projectMedia(ctx context.Context, p skill.Project) ([]skill.Media, map[string]string, error) {
