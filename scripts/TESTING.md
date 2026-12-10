@@ -16,6 +16,9 @@
 
 | 能力 | 维护位置与入口 | 本轮处置 |
 | --- | --- | --- |
+| 工程编辑版本与后台通知 | Go `service/tts_test.go`、`project_timeline_test.go`、`project_draw_test.go` | 设置 `VAC_TTS_TEST_PYTHON` 时，使用回环 WAV 夹具、Python 和 FFmpeg 验证试听完成后按旧读数复制及保存重开。纯 Go 用例覆盖任务通知后两个并发复制请求，内置 Agent 用例覆盖过期绘制写入。 |
+| AVP 运行快照跨版本兼容 | Go `service/project_workspace_test.go`、`store/store_test.go` | 在实际 SQLite 库追加有默认值的列，检查旧文件预检、打开、编辑、另存和重开，比较原文件字节与修改时间。另检查不兼容列集、错误行宽和未知快照版本。 |
+| 工程自动恢复 | Go `service/project_workspace_test.go`、`service/project_draw_test.go`、`api/api_test.go` | 检查无新变更时副本和索引的修改时间、后台任务绑定的恢复、索引写入失败后的脱敏诊断、同一变更重试、从索引恢复最新内容和会话切换。 |
 | 工程、代码轨与整数帧编辑 | `project/timeline_test.go`、`project/draw_test.go`；Go既有包 | 保留迁移/锁/波纹/引用/独立源码；在原时间线文件补新条任务归属回归。 |
 | 参数语法、工作台与颜色 | Go `project/timeline_test.go`、`scriptsyntax/parse_test.go`，前端 `script_workbench_test.mjs`、`gain_envelope_test.mjs` | 维护共享语法/时间/错误、布局保存与局部同步、缩放/透明度/定时字幕、切割回解析、补全与高亮；前端完整清单由package.json唯一维护。 |
 | 局部Agent与真实服务 | `service/project_draw_test.go`、`project_workspace_test.go`、`project_media_test.go`、`draw_environment_test.go` | 保留冲突/部分成功/撤销/只读迁移；扩展既有分段用例检查实际声音、跨迁移轨转场与描述缓存。 |

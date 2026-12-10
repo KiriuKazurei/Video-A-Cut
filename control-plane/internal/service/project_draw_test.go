@@ -191,12 +191,34 @@ func TestCodeAgentCannotWriteOutsideCapturedTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	editRevision, historyCursor := current.Sequence.Revision, current.Sequence.HistoryCursor
+	if err := svc.WriteProjectRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
 	current, err = svc.TimelineCommand(ctx, "human:window", saved.Document.Project.ID, seq.ID, project.Command{Session: current.Session, ExpectedRevision: editRevision, IdempotencyKey: "bind-code-job", Operations: []project.Operation{{Type: "code.job", ClipIDs: []string{target.ID}, CodeRunID: batch.ID, Unlinked: true}, {Type: "code.job", ClipIDs: []string{later.ID}, CodeRunID: batch.ID, Unlinked: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current.Sequence.Revision != editRevision || current.Sequence.HistoryCursor != historyCursor {
 		t.Fatal("task metadata changed the editing revision or undo history")
+	}
+	if err := svc.WriteProjectRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var recovered project.AvpDocument
+	recoveryPath := filepath.Join(root, "workspace", "recovery", saved.Document.Project.ID+".avp")
+	if err := project.Read(recoveryPath, "avp", &recovered); err != nil {
+		t.Fatal(err)
+	}
+	bound := 0
+	for _, track := range recovered.Sequences[0].Tracks {
+		for _, clip := range track.Clips {
+			if (clip.ID == target.ID || clip.ID == later.ID) && clip.Code != nil && clip.Code.RunID == batch.ID {
+				bound++
+			}
+		}
+	}
+	if bound != 2 {
+		t.Fatal("recovery missed code-job bindings without an edit revision")
 	}
 	manual := "new manual description"
 	current, err = svc.TimelineCommand(ctx, "human:window", saved.Document.Project.ID, seq.ID, project.Command{Session: current.Session, ExpectedRevision: current.Sequence.Revision, IdempotencyKey: "concurrent-description", Operations: []project.Operation{{Type: "code.script", ClipIDs: []string{later.ID}, Description: &manual, CodeRevision: later.Code.Revision, Unlinked: true}}})
@@ -618,6 +640,12 @@ func TestDrawBuiltinSourceCAS(t *testing.T) {
 	}
 	var calls atomic.Int32
 	var sawRepairFeedback atomic.Bool
+	edited, e := svc.ManageSequence(ctx, view.Document.Project.ID, service.SequenceRequest{
+		Session: view.ID, ExpectedRevision: view.Revision, Action: "create", IdempotencyKey: "other-editor",
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		decision := map[string]any{"wait": "Source saved; fixture ends before rendering"}
@@ -628,9 +656,14 @@ func TestDrawBuiltinSourceCAS(t *testing.T) {
 		if n == 1 {
 			decision = map[string]any{"tool": "timeline.edit", "arguments": map[string]any{"command": map[string]any{"operations": []any{map[string]any{"op": "track.add"}}}}}
 		}
-		if n == 2 {
+		if n == 2 || n == 3 {
 			c := project.DrawComposition{ID: "builtin-source", Name: "Builtin title", Engine: "remotion", Source: "export default ()=>null", Width: 320, Height: 180, FPS: project.Rate{Num: 30, Den: 1}, DurationFrames: 30}
-			decision = map[string]any{"tool": "draw.save", "arguments": service.DrawSaveRequest{Session: view.ID, ExpectedRevision: 0, IdempotencyKey: "source", Composition: c}}
+			revision := edited.Revision
+			if n == 2 {
+				revision = view.Revision
+				c.ID = "stale-source"
+			}
+			decision = map[string]any{"tool": "draw.save", "arguments": service.DrawSaveRequest{Session: view.ID, ExpectedRevision: revision, IdempotencyKey: c.ID, Composition: c}}
 		}
 		content, _ := json.Marshal(decision)
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(content)}}}})
@@ -660,7 +693,7 @@ func TestDrawBuiltinSourceCAS(t *testing.T) {
 		t.Fatalf("builtin draw failed: %v, state=%s reason=%s version=%d calls=%d steps=%+v", e, latest.State, latest.Reason, latest.Version, calls.Load(), steps)
 	}
 	list, e := svc.DrawCompositions(view.Document.Project.ID)
-	if e != nil || len(list) != 1 || list[0].ID != "builtin-source" || calls.Load() != 3 || !sawRepairFeedback.Load() || run.State != "waiting_human" {
+	if e != nil || len(list) != 1 || list[0].ID != "builtin-source" || calls.Load() != 4 || !sawRepairFeedback.Load() || run.State != "waiting_human" {
 		t.Fatalf("builtin source flow: %v %v %+v", list, e, run)
 	}
 }

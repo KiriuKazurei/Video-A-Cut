@@ -17,6 +17,7 @@ import (
 )
 
 const SchemaVersion = 3
+const RuntimeSnapshotVersion = 1
 const ScriptSchemaVersion = 2
 
 type Source struct {
@@ -94,7 +95,8 @@ type AvpDocument struct {
 	Workspace        map[string]any    `json:"workspace"`
 	// Runtime is a versioned, allowlisted projection of this project's editable
 	// database records. Global configuration and credentials are never included.
-	Runtime json.RawMessage `json:"runtime,omitempty"`
+	RuntimeVersion int             `json:"runtime_version,omitempty"` // Absent in legacy AVPs.
+	Runtime        json.RawMessage `json:"runtime,omitempty"`
 }
 
 type Recent struct {
@@ -126,6 +128,9 @@ func validID(id string) bool {
 }
 
 func (d AvpDocument) Validate() error {
+	if d.RuntimeVersion < 0 || d.RuntimeVersion > RuntimeSnapshotVersion {
+		return fmt.Errorf("不支持的工程运行快照版本 %d", d.RuntimeVersion)
+	}
 	if d.Format != "avp" || (d.SchemaVersion < 1 || d.SchemaVersion > SchemaVersion) || !validID(d.Project.ID) || strings.TrimSpace(d.Project.Name) == "" {
 		return fmt.Errorf("不支持的 AVP 工程或格式版本")
 	}

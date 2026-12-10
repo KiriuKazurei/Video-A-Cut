@@ -176,7 +176,7 @@ func AutoNotice(p preparation.Profile, profileSHA string) (string, string) {
 	}
 	fmt.Fprintf(&b, "视觉识别：%s\n", endpointLabel(p.Vision.Endpoint, p.Vision.TokenEnv))
 	fmt.Fprintf(&b, "解说生成：%s\n", endpointLabel(p.Narration.Endpoint, p.Narration.TokenEnv))
-	if p.TTSTemplate != nil && p.TTSTemplate.Settings != nil && p.TTSTemplate.Settings.Engine == "stepfun" {
+	if p.TTSTemplate != nil && p.TTSTemplate.Settings != nil && p.TTSTemplate.Settings.Engine != "sapi" {
 		fmt.Fprintf(&b, "语音合成：%s\n", endpointLabel(p.TTSTemplate.Settings.Endpoint, p.TTSTemplate.Settings.TokenEnv))
 	}
 	fmt.Fprintf(&b, "授权绑定预设 %s 第 %d 版（sha256 %s），新版本不继承，可随时撤销。AI 自评不等于人工验收。", p.ProfileID, p.Revision, profileSHA)

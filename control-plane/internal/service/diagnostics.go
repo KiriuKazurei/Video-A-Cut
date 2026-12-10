@@ -50,6 +50,24 @@ func (s *Service) SystemDiagnostics(ctx context.Context) (DiagnosticReport, erro
 	} else {
 		add("database", "本地数据库", "passed", "运行状态可读取；未修改业务数据。", "")
 	}
+	if w := s.workspace; w != nil {
+		w.mu.Lock()
+		active, recovery := w.document != nil, w.recovery
+		w.mu.Unlock()
+		if active {
+			status, message, next := "not_checked", "本次工程会话尚无成功的自动恢复记录。", ""
+			if !recovery.lastSuccess.IsZero() {
+				status = "passed"
+				message = "本次会话最近成功写入恢复副本的时间为 " + recovery.lastSuccess.Format(time.RFC3339) + "。"
+			}
+			if recovery.failure != "" {
+				status = "failed"
+				message = recovery.failure + "。" + message
+				next = "后台将自动重试。可检查磁盘空间和目录权限，或手动保存工程。"
+			}
+			add("project.recovery", "工程自动恢复", status, message, next)
+		}
+	}
 	_, python, rootErr := s.scriptRoot()
 	if python == "" {
 		python = "python"

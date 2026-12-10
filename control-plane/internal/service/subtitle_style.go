@@ -212,7 +212,7 @@ func (s *Service) SaveSubtitleStyle(ctx context.Context, actor, runID string, re
 	d.Document = req.Document
 	d.DraftVersion = req.ExpectedDraftVersion + 1
 	d.StyleSHA256 = dv.StyleHash(d.Document)
-	s.publish("subtitle_style.changed", map[string]any{"run_id": runID, "revision_id": d.RevisionID})
+	s.publishProjectEdit("subtitle_style.changed", map[string]any{"run_id": runID, "revision_id": d.RevisionID})
 	return d, nil
 }
 func (s *Service) SubtitleFonts(ctx context.Context) ([]dv.FontFamily, error) {

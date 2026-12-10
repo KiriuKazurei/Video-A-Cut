@@ -131,26 +131,54 @@ func (s *Store) ValidateProjectSnapshot(ctx context.Context, snapshot ProjectSna
 	return err
 }
 
+// Snapshots record SELECT * in schema order. SQLite ADD COLUMN appends to
+// that order. INSERT below names only the saved columns, so SQLite applies
+// its own defaults for a compatible extension of the original table.
+func (tx *Store) validateProjectColumns(ctx context.Context, table string, saved []string) error {
+	if len(saved) == 0 {
+		return fmt.Errorf("missing snapshot columns for %s", table)
+	}
+	rows, err := tx.q.QueryContext(ctx, `SELECT name, dflt_value IS NOT NULL AND pk = 0 FROM pragma_table_info(?) ORDER BY cid`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var name string
+		var hasDefault bool
+		if err := rows.Scan(&name, &hasDefault); err != nil {
+			return err
+		}
+		if count < len(saved) {
+			if saved[count] != name {
+				return fmt.Errorf("incompatible columns for %s at %s", table, name)
+			}
+		} else if !hasDefault {
+			return fmt.Errorf("missing required snapshot column %s.%s", table, name)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count < len(saved) {
+		return fmt.Errorf("unexpected snapshot columns for %s", table)
+	}
+	return nil
+}
+
 func (tx *Store) restoreProject(ctx context.Context, snapshot ProjectSnapshot) error {
 	for name, data := range snapshot {
-		rows, err := tx.q.QueryContext(ctx, `SELECT * FROM "`+name+`" LIMIT 0`)
-		if err != nil {
+		if err := tx.validateProjectColumns(ctx, name, data.Columns); err != nil {
 			return err
-		}
-		columns, err := rows.Columns()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		if strings.Join(columns, "\x00") != strings.Join(data.Columns, "\x00") {
-			return fmt.Errorf("incompatible columns for %s", name)
 		}
 		for _, row := range data.Rows {
-			if len(row) != len(columns) {
+			if len(row) != len(data.Columns) {
 				return fmt.Errorf("invalid %s row", name)
 			}
 			if name == "idempotency_keys" {
-				for i, column := range columns {
+				for i, column := range data.Columns {
 					if column == "scope" {
 						scope, ok := row[i].(string)
 						if !ok || strings.HasPrefix(scope, "profile.save:") || strings.HasPrefix(scope, "tts.template.save:") {

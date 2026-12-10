@@ -3,11 +3,16 @@ package service_test
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/events"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/preparation"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
@@ -17,6 +22,107 @@ import (
 
 func ttsSettings() tts.Settings {
 	return tts.Settings{Engine: "stepfun", Endpoint: "https://api.stepfun.com/step_plan/v1", Model: "stepaudio-2.5-tts", TokenEnv: "VAC_TTS_TEST_MISSING", Voice: "vibrant-youth", Language: "zh", Speed: 1, Volume: 1}
+}
+
+func TestTTSCompletionAllowsSequenceCopyAndRejectsStaleEdit(t *testing.T) {
+	python := os.Getenv("VAC_TTS_TEST_PYTHON")
+	if python == "" {
+		t.Skip("set VAC_TTS_TEST_PYTHON to run the real bridge")
+	}
+	svc, root := avpWorkspaceFixture(t)
+	ctx := t.Context()
+	path := filepath.Join(root, "sequence.avp")
+	if _, err := svc.ProjectFileCommand(ctx, "new", service.ProjectCommand{Path: path, Name: "sequence"}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.Abs("../../../workers/python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ConfigureTTS(python, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.CloseTTS)
+	// Hold the local provider response until the editor holds a clean project
+	// snapshot. The worker, WAV processing, completion and event bus are real.
+	started, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Input string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Input != "试听" {
+			t.Errorf("unexpected local speech request: %q %v", request.Input, err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		close(started)
+		<-release
+		audio := sineWAV(24000, 0.25, 440)
+		w.Header().Set("Content-Type", "audio/wav")
+		w.Header().Set("Content-Length", strconv.Itoa(len(audio)))
+		if _, err := w.Write(audio); err != nil {
+			t.Errorf("write fixture WAV: %v", err)
+		}
+	}))
+	defer provider.Close()
+	defer finish()
+	settings := ttsSettings()
+	settings.Endpoint = provider.URL
+	t.Setenv(settings.TokenEnv, "local-test")
+	job, err := svc.StartTTSPreview(ctx, "human:test", tts.PreviewRequest{Text: "试听", Settings: settings, IdempotencyKey: "preview"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(20 * time.Second):
+		current, _ := svc.GetTTSPreview(ctx, job.JobID)
+		t.Fatalf("worker did not reach local provider: %s %s", current.Status, current.Message)
+	}
+	editor, err := svc.ProjectFileCommand(ctx, "save", service.ProjectCommand{})
+	if err != nil || editor.Dirty {
+		t.Fatal("save while preview is running", err)
+	}
+	bus := events.New()
+	svc.SetBus(bus)
+	completed := make(chan struct{}, 1)
+	bus.Subscribe("tts.preview.changed", func(events.Envelope) { completed <- struct{}{} })
+	finish()
+	select {
+	case <-completed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no TTS completion notification")
+	}
+	got, err := svc.GetTTSPreview(ctx, job.JobID)
+	if err != nil || got.Status != "succeeded" || got.SizeBytes <= 44 {
+		t.Fatal("preview did not succeed", got, err)
+	}
+	current, err := svc.ProjectWorkspace(ctx)
+	if err != nil || !current.Dirty || current.Revision != editor.Revision {
+		t.Fatal("preview completion must require saving and preserve the edit revision", err, current.Revision, editor.Revision)
+	}
+	id := editor.Document.Project.ID
+	req := service.SequenceRequest{Session: editor.ID, ExpectedRevision: editor.Revision, IdempotencyKey: "copy", Action: "duplicate", SequenceID: editor.Document.Sequences[0].ID}
+	copied, err := svc.ManageSequence(ctx, id, req)
+	if err != nil || len(copied.Document.Sequences) != 2 || copied.Document.Sequences[1].ID == req.SequenceID || copied.Revision <= editor.Revision {
+		t.Fatal("copy after preview completion", err)
+	}
+	req.IdempotencyKey = "other-editor"
+	if _, err := svc.ManageSequence(ctx, id, req); !errors.Is(err, model.ErrConflict) {
+		t.Fatal("concurrent editor reused stale revision", err)
+	}
+	if _, err := svc.ProjectFileCommand(ctx, "save", service.ProjectCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectFileCommand(ctx, "close", service.ProjectCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := svc.ProjectFileCommand(ctx, "open", service.ProjectCommand{Path: path})
+	if err != nil || len(reopened.Document.Sequences) != 2 {
+		t.Fatal("expected exactly one copy on reopen", err)
+	}
+	if got, err := svc.GetTTSPreview(ctx, job.JobID); err != nil || got.Status != "succeeded" {
+		t.Fatal("lost preview completion on reopen", got, err)
+	}
 }
 
 func TestTTSTemplateCASBindingArchiveAndRestart(t *testing.T) {

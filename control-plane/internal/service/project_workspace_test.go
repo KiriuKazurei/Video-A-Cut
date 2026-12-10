@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/project"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
+	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/store"
 )
 
 func avpWorkspaceFixture(t *testing.T) (*service.Service, string) {
@@ -337,6 +339,188 @@ func TestProjectFileRoundTripIsolationAndSaveAs(t *testing.T) {
 	if _, err = svc.ProjectFileCommand(ctx, "save", service.ProjectCommand{ExpectedSession: "obsolete"}); !errors.Is(err, model.ErrConflict) {
 		t.Fatal("stale UI generation accepted", err)
 	}
+}
+
+func TestProjectOpenEditAndSaveAsAfterColumnAddition(t *testing.T) {
+	svc, root := avpWorkspaceFixture(t)
+	ctx := t.Context()
+	oldPath := filepath.Join(root, "old.avp")
+	original, err := svc.ProjectFileCommand(ctx, "new", service.ProjectCommand{Path: oldPath, Name: "Original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAsset(t, svc, model.Asset{AssetID: "old-asset", Status: model.AssetStatusIngested})
+	if _, err := svc.ProjectFileCommand(ctx, "save", service.ProjectCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectFileCommand(ctx, "close", service.ProjectCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy writers had no separate runtime version. Preserve the actual
+	// rows and columns produced by the database before running the migration.
+	var legacy map[string]json.RawMessage
+	if err := project.Read(oldPath, "avp", &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "runtime_version")
+	if err := project.WriteAtomic(oldPath, legacy); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(oldPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	db := storeOf(t, svc).DB()
+	if _, err := db.ExecContext(ctx, "ALTER TABLE assets ADD COLUMN review_state TEXT NOT NULL DEFAULT '待审'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.InspectProjectFile(ctx, oldPath); err != nil {
+		t.Fatalf("inspect legacy AVP after adding column: %v", err)
+	}
+	view, err := svc.ProjectFileCommand(ctx, "open", service.ProjectCommand{Path: oldPath})
+	if err != nil || view.Document.Project.ID != original.Document.Project.ID {
+		t.Fatal("open legacy AVP", err)
+	}
+	var state string
+	if err := db.QueryRowContext(ctx, "SELECT review_state FROM assets WHERE asset_id='old-asset'").Scan(&state); err != nil || state != "待审" {
+		t.Fatal("restored database default", state, err)
+	}
+	seq := view.Document.Sequences[0]
+	_, err = svc.TimelineCommand(ctx, "human:window", view.Document.Project.ID, seq.ID, project.Command{Session: view.ID, ExpectedRevision: seq.Revision, IdempotencyKey: "legacy-edit", Operations: []project.Operation{{Type: "track.add", Kind: "audio"}}})
+	if err != nil {
+		t.Fatal("edit legacy AVP", err)
+	}
+	copyPath := filepath.Join(root, "edited.avp")
+	saved, err := svc.ProjectFileCommand(ctx, "save-as", service.ProjectCommand{Path: copyPath})
+	if err != nil || saved.Document.Project.ID == original.Document.Project.ID {
+		t.Fatal("save as independent project", err)
+	}
+	var copyDoc project.AvpDocument
+	if err := project.Read(copyPath, "avp", &copyDoc); err != nil {
+		t.Fatal(err)
+	}
+	if copyDoc.RuntimeVersion != project.RuntimeSnapshotVersion {
+		t.Fatalf("saved runtime snapshot version %d", copyDoc.RuntimeVersion)
+	}
+	var snapshot store.ProjectSnapshot
+	if err := json.Unmarshal(copyDoc.Runtime, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	assets := snapshot["assets"]
+	col := slices.Index(assets.Columns, "review_state")
+	if col < 0 || len(assets.Rows) != 1 || assets.Rows[0][col] != "待审" {
+		t.Fatal("saved snapshot missing restored value", assets)
+	}
+	reopened, err := svc.ProjectFileCommand(ctx, "open", service.ProjectCommand{Path: copyPath})
+	if err != nil || reopened.Document.Project.ID != saved.Document.Project.ID || len(reopened.Document.Sequences[0].Tracks) != len(seq.Tracks)+1 {
+		t.Fatal("reopen edited copy", err)
+	}
+	copyDoc.RuntimeVersion++
+	futurePath := filepath.Join(root, "future.avp")
+	if err := project.WriteAtomic(futurePath, copyDoc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectFileCommand(ctx, "open", service.ProjectCommand{Path: futurePath}); err == nil || svc.ProjectSessionID() != reopened.ID {
+		t.Fatal("unsupported runtime version must leave the current project active", err)
+	}
+	after, err := os.ReadFile(oldPath)
+	info, statErr := os.Stat(oldPath)
+	if err != nil || statErr != nil || !bytes.Equal(after, before) || !info.ModTime().Equal(stamp) {
+		t.Fatal("original AVP changed", err, statErr)
+	}
+}
+
+func TestProjectRecoveryCheckpointAndRetry(t *testing.T) {
+	svc, root := avpWorkspaceFixture(t)
+	t.Setenv("PATH", t.TempDir()) // Unrelated diagnostic tool probes need no installed binaries.
+	ctx := t.Context()
+	view, err := svc.ProjectFileCommand(ctx, "new", service.ProjectCommand{Path: filepath.Join(root, "edit.avp"), Name: "Edit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := func(value string) {
+		t.Helper()
+		if _, err := svc.UpdateProjectWorkspaceState(ctx, view.ID, map[string]any{"tab": value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func() {
+		t.Helper()
+		if err := svc.WriteProjectRecovery(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(status string, expected ...string) {
+		t.Helper()
+		report, err := svc.SystemDiagnostics(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range report.Checks {
+			if c.ID != "project.recovery" {
+				continue
+			}
+			if c.Status != status || strings.Contains(c.Message, root) {
+				t.Fatalf("recovery diagnostic: %+v", c)
+			}
+			for _, part := range expected {
+				if !strings.Contains(c.Message, part) {
+					t.Errorf("diagnostic %q missing %q", c.Message, part)
+				}
+			}
+			return
+		}
+		t.Error("missing recovery diagnostic")
+	}
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	svc.SetClock(func() time.Time { return first })
+	edit("timeline")
+	write()
+	base := filepath.Join(root, "workspace", "recovery", view.Document.Project.ID)
+	for _, ext := range []string{".avp", ".json"} {
+		if err := os.Chtimes(base+ext, first, first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	for _, ext := range []string{".avp", ".json"} {
+		info, err := os.Stat(base + ext)
+		if err != nil || !info.ModTime().Equal(first) {
+			t.Errorf("unchanged recovery rewrote %s: %v", ext, err)
+		}
+	}
+	now := first.Add(time.Minute)
+	svc.SetClock(func() time.Time { return now })
+	edit("script")
+	index := base + ".json"
+	if err := os.Rename(index, index+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(index, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.WriteProjectRecovery(ctx); err == nil {
+		t.Fatal("expected recovery index write failure")
+	}
+	check("failed", "索引", first.Format(time.RFC3339))
+	if err := os.Rename(index, index+".obstruction"); err != nil {
+		t.Fatal(err)
+	}
+	write()
+	check("passed", now.Format(time.RFC3339))
+	view, err = svc.ProjectWorkspace(ctx)
+	if err != nil || len(view.Recoveries) != 1 || !view.Recoveries[0].UpdatedAt.Equal(now) {
+		t.Fatal("retry did not publish the current recovery index", err, view.Recoveries)
+	}
+	view, err = svc.ProjectFileCommand(ctx, "recover", service.ProjectCommand{Path: view.Path, RecoveryPath: view.Recoveries[0].RecoveryPath, Decision: "discard"})
+	if err != nil || !view.Dirty || view.Document.Workspace["tab"] != "script" {
+		t.Fatal("latest edit not recoverable", err)
+	}
+	check("not_checked")
 }
 
 func TestProjectRecoveryMissingMediaAndInvalidOpen(t *testing.T) {

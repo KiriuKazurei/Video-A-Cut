@@ -305,7 +305,7 @@ func (s *Service) ImportProjectResource(ctx context.Context, projectID, path str
 	if err = s.refreshProjectMedia(ctx); err != nil {
 		return project.Session{}, err
 	}
-	s.publish("resource.changed", map[string]any{"project_id": projectID, "resource_id": r.ID})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID, "resource_id": r.ID})
 	return s.ProjectWorkspace(ctx)
 }
 
@@ -414,7 +414,7 @@ func (s *Service) UpdateProjectResource(ctx context.Context, projectID, id strin
 			s.cancelSkillExecutions(ctx, func(run skill.Run) bool { return run.ProjectID == projectID && s.skillRunUsesResource(ctx, run, id) })
 		}
 	}
-	s.publish("resource.changed", map[string]any{"project_id": projectID, "resource_id": id})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID, "resource_id": id})
 	return s.ProjectWorkspace(ctx)
 }
 

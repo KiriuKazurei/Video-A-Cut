@@ -36,7 +36,7 @@ type Settings struct {
 }
 
 func (s Settings) External() bool {
-	if s.Engine != "stepfun" {
+	if s.Engine == "sapi" {
 		return false
 	}
 	u, e := url.Parse(s.Endpoint)
@@ -50,7 +50,7 @@ func ValidText(s string, max int, required bool) bool {
 	return (!required || strings.TrimSpace(s) != "") && utf8.RuneCountInString(s) <= max && !strings.ContainsRune(s, 0)
 }
 func (s Settings) Validate() error {
-	if (s.Engine != "sapi" && s.Engine != "stepfun") || !ValidText(s.Voice, 200, true) {
+	if (s.Engine != "sapi" && s.Engine != "stepfun" && s.Engine != "openai" && s.Engine != "http-get") || !ValidText(s.Voice, 200, true) {
 		return fmt.Errorf("请选择引擎和有效音色")
 	}
 	for _, v := range []struct {
@@ -75,8 +75,17 @@ func (s Settings) Validate() error {
 		}
 		return nil
 	}
-	if s.Model != "stepaudio-2.5-tts" || !envName.MatchString(s.TokenEnv) {
+	if s.Engine == "stepfun" && (s.Model != "stepaudio-2.5-tts" || !envName.MatchString(s.TokenEnv)) {
 		return fmt.Errorf("请选择 stepaudio-2.5-tts 和有效凭证变量")
+	}
+	if s.TokenEnv != "" && !envName.MatchString(s.TokenEnv) {
+		return fmt.Errorf("无效的凭证变量")
+	}
+	if s.Engine == "openai" && !ValidText(s.Model, 200, true) {
+		return fmt.Errorf("请填写有效模型 ID")
+	}
+	if s.Engine == "http-get" && (s.Model != "" || s.Voice != "default" || s.Instruction != "") {
+		return fmt.Errorf("GET 服务使用端点默认音色")
 	}
 	u, e := url.Parse(s.Endpoint)
 	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !ValidText(s.Endpoint, 2048, true) {

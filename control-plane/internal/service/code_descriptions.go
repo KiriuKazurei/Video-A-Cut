@@ -151,6 +151,6 @@ func (s *Service) failCodeDescriptions(projectID, sequenceID, session string, ta
 		}
 	}
 	if changed {
-		w.dirty = true
+		w.markDirty()
 	}
 }

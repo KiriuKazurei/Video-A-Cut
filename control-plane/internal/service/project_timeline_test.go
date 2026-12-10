@@ -12,6 +12,47 @@ import (
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
 )
 
+func TestSequenceCopiesCompeteOnEditRevisionAfterTaskNotification(t *testing.T) {
+	svc, root := avpWorkspaceFixture(t)
+	ctx := t.Context()
+	view, err := svc.ProjectFileCommand(ctx, "new", service.ProjectCommand{Path: filepath.Join(root, "copies.avp"), Name: "Copies"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAsset(t, svc, model.Asset{AssetID: "source", Status: model.AssetStatusIngested})
+	afterEdit, err := svc.ProjectWorkspace(ctx)
+	if err != nil || afterEdit.Revision <= view.Revision {
+		t.Fatal("asset edit did not advance revision", err)
+	}
+	if err := svc.CreateTask(ctx, model.Task{TaskID: "queued", AssetID: "source", Type: model.TaskTypeTTS, AgentRole: "narrator"}); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, key := range []string{"editor-one", "editor-two"} {
+		go func() {
+			<-start
+			_, err := svc.ManageSequence(ctx, view.Document.Project.ID, service.SequenceRequest{
+				Session: view.ID, ExpectedRevision: afterEdit.Revision, IdempotencyKey: key,
+				Action: "duplicate", SequenceID: view.Document.Sequences[0].ID,
+			})
+			results <- err
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, model.ErrConflict) {
+		t.Fatalf("expected one successful copy and one conflict, got %v and %v", first, second)
+	}
+	afterCopies, err := svc.ProjectWorkspace(ctx)
+	if err != nil || len(afterCopies.Document.Sequences) != 2 {
+		t.Fatal("concurrent editors must create exactly one copy", err)
+	}
+}
+
 func TestTimelineAtomicCASReplayHistoryAndPortableSave(t *testing.T) {
 	svc, root := avpWorkspaceFixture(t)
 	ctx := t.Context()

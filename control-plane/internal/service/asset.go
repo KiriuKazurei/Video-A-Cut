@@ -45,7 +45,7 @@ func (s *Service) CreateAsset(ctx context.Context, a model.Asset) error {
 		return err
 	}
 
-	s.publish("asset_created", cloneAsset(saved))
+	s.publishProjectEdit("asset_created", cloneAsset(saved))
 	s.audit(ctx, "system", "asset.create", a.AssetID, "")
 	return nil
 }
@@ -135,7 +135,7 @@ func (s *Service) ApproveAsset(ctx context.Context, actor, assetID string, appro
 		return err
 	}
 	if changed {
-		s.publish("asset_updated", cloneAsset(saved))
+		s.publishProjectEdit("asset_updated", cloneAsset(saved))
 		s.audit(ctx, actor, approveAction(approved), assetID, "")
 	}
 	return nil
@@ -292,7 +292,7 @@ func (s *Service) PatchAssetGovernance(
 		return model.Asset{}, err
 	}
 	if changed {
-		s.publish("asset_updated", cloneAsset(saved))
+		s.publishProjectEdit("asset_updated", cloneAsset(saved))
 		s.audit(ctx, actor, "asset.governance", assetID, detail)
 	}
 	return cloneAsset(saved), nil

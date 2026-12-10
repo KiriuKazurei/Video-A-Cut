@@ -51,7 +51,7 @@ func (s *Service) CreateProjectScript(ctx context.Context, projectID string) (pr
 	if err := s.refreshProjectMedia(ctx); err != nil {
 		return project.Session{}, err
 	}
-	s.publish("resource.changed", map[string]any{"project_id": projectID, "resource_id": rid})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID, "resource_id": rid})
 	return s.ProjectWorkspace(ctx)
 }
 
@@ -261,7 +261,7 @@ func (s *Service) ImportScriptFile(ctx context.Context, projectID string, req Sc
 	if err = s.refreshProjectMedia(ctx); err != nil {
 		return project.Session{}, err
 	}
-	s.publish("resource.changed", map[string]any{"project_id": projectID, "resource_id": r.ID})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID, "resource_id": r.ID})
 	return s.ProjectWorkspace(ctx)
 }
 
@@ -551,7 +551,7 @@ func (s *Service) BindProjectScript(ctx context.Context, projectID, id string, r
 		}
 	}
 	w.mu.Unlock()
-	s.publish("resource.changed", map[string]any{"project_id": projectID})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID})
 	return s.ProjectWorkspace(ctx)
 }
 

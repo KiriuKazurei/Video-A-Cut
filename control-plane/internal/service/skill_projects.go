@@ -192,7 +192,7 @@ func (s *Service) SaveProject(ctx context.Context, actor, id string, req Project
 	if err = s.mirrorProject(p); err != nil {
 		return p, err
 	}
-	s.publish("project.changed", map[string]any{"project_id": id})
+	s.publishProjectEdit("project.changed", map[string]any{"project_id": id})
 	return p, nil
 }
 func (s *Service) projectPath(id string) (string, error) {
@@ -342,7 +342,7 @@ func (s *Service) ConfirmProjectVisible(ctx context.Context, actor, id, sha stri
 	})
 	if err == nil {
 		view.Confirmed = true
-		s.publish("project.changed", map[string]any{"project_id": id})
+		s.publishProjectEdit("project.changed", map[string]any{"project_id": id})
 		err = s.mirrorProject(p)
 	}
 	return view, err

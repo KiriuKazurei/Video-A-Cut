@@ -328,7 +328,7 @@ func (s *Service) BatchSetAgentVisible(ctx context.Context, actor string, ids []
 		saved = []model.Asset{}
 	}
 	for _, a := range saved {
-		s.publish("asset_updated", cloneAsset(a))
+		s.publishProjectEdit("asset_updated", cloneAsset(a))
 	}
 	return saved, nil
 }

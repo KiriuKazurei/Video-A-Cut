@@ -221,7 +221,7 @@ func (s *Service) SaveDrawComposition(ctx context.Context, projectID string, req
 	}
 	w.document = draft
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	if w.timelineReceipts == nil {
 		w.timelineReceipts = map[string]timelineReceipt{}
 	}
@@ -313,7 +313,7 @@ func (s *Service) MoveDrawingHistory(ctx context.Context, projectID, id string, 
 	draft.Project.UpdatedAt = s.autoNow()
 	w.document = draft
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	if req.Action == "undo" {
 		h.Cursor--
 	} else {
@@ -629,7 +629,7 @@ func (s *Service) ImportDrawComposition(ctx context.Context, actor, projectID, i
 	w.mu.Lock()
 	w.document = draft
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	draft.Project.UpdatedAt = s.autoNow()
 	if w.timelineReceipts == nil {
 		w.timelineReceipts = map[string]timelineReceipt{}

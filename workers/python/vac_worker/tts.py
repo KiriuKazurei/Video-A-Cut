@@ -5,7 +5,9 @@ No SDK dependency, model download, engine fallback, or embedded credentials.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import urllib.parse
 import math
 import os
 import re
@@ -40,8 +42,8 @@ def legacy_settings(voice=""):
 
 
 def validate_settings(s, *, legacy=False):
-    if not isinstance(s, dict) or s.get("engine") not in ("sapi", "stepfun"):
-        raise TTSError("请选择 SAPI 或 StepFun 引擎")
+    if not isinstance(s, dict) or s.get("engine") not in ("sapi", "stepfun", "openai", "http-get"):
+        raise TTSError("未知的配音引擎")
     voice = s.get("voice", "")
     if not isinstance(voice, str) or len(voice) > 200 or (not voice.strip() and not legacy):
         raise TTSError("音色不能为空且不得超过 200 字符")
@@ -64,12 +66,28 @@ def validate_settings(s, *, legacy=False):
         if instruction or s["volume"] > 1 or s["speed"] != 1 or any(s.get(k) for k in ("endpoint", "model", "token_env")):
             raise TTSError("SAPI 不支持云端参数或表达指令")
     else:
-        if s.get("model") != "stepaudio-2.5-tts":
+        if s["engine"] == "stepfun" and s.get("model") != "stepaudio-2.5-tts":
             raise TTSError("首期支持 stepaudio-2.5-tts 模型")
+        if s["engine"] == "openai" and not (isinstance(s.get("model"), str) and s["model"].strip() and len(s["model"]) <= 200):
+            raise TTSError("请填写有效模型 ID")
+        if s["engine"] == "http-get" and (s.get("model") or voice != "default" or instruction):
+            raise TTSError("GET 服务使用端点默认音色")
         api_base(s.get("endpoint", ""), "openai")
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", s.get("token_env", "")):
+        if (s["engine"] == "stepfun" or s.get("token_env")) and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", s.get("token_env", "")):
             raise TTSError("无效的凭证环境变量名称")
     return s
+
+
+def external_service(settings):
+    if settings["engine"] == "sapi":
+        return False
+    host = urllib.parse.urlsplit(settings["endpoint"]).hostname
+    if host == "localhost":
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
 
 
 def sapi_script(text: str, out: Path, voice_name="", rate=5, volume=100):
@@ -100,23 +118,52 @@ def synthesize_raw(text, out, settings, tools, *, legacy=False, opener=None):
         tools.run([tools.powershell, "-NoProfile", "-NonInteractive", "-Command",
                    sapi_script(text, out, settings["voice"], settings["sapi_rate"], round(settings["volume"] * 100))])
         return
-    token = os.environ.get(settings["token_env"], "").strip()
-    if not token:
+    variable = settings.get("token_env")
+    token = os.environ.get(variable, "").strip() if variable else ""
+    if variable and not token:
         raise TTSError("缺少 TTS 凭证，请在启动环境设置凭证变量")
     if len(token) > 4096 or any(c in token for c in "\r\n\x00"):
         raise TTSError("TTS 凭证格式无效")
-    body = {"model": settings["model"], "input": text, "voice": settings["voice"],
-            "language": settings["language"], "speed": settings["speed"], "volume": settings["volume"],
-            "instruction": settings["instruction"], "response_format": "wav", "sample_rate": 24000,
-            "return_url": False}
-    request = urllib.request.Request(api_base(settings["endpoint"], "openai") + "/audio/speech",
-                                     data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + token,
-                                              "Accept": "audio/wav"}, method="POST")
+    endpoint = settings["endpoint"].rstrip("/")
+    headers = {"Accept": "audio/wav"}
+    if settings["engine"] == "http-get":
+        query = {"text": text, "format": "wav"}
+        if token:
+            query["key"] = token
+        request = urllib.request.Request(endpoint + "?" + urllib.parse.urlencode(query))
+    else:
+        body = {"model": settings["model"], "input": text, "voice": settings["voice"],
+                "speed": settings["speed"], "response_format": "wav"}
+        if settings["engine"] == "stepfun":
+            body.update(language=settings["language"], volume=settings["volume"], instruction=settings["instruction"],
+                        sample_rate=24000, return_url=False)
+        elif settings.get("instruction"):
+            body["instructions"] = settings["instruction"]
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        headers["Content-Type"] = "application/json"
+        url = api_base(endpoint, "openai")
+        if not url.endswith("/audio/speech"):
+            url += "/audio/speech"
+        request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
     open_request = opener or urllib.request.build_opener(NoRedirect()).open
+    timeout = min(tools.timeout, 120)
     try:
-        with open_request(request, timeout=min(tools.timeout, 120)) as response:
+        with open_request(request, timeout=timeout) as response:
             audio = response.read(MAX_AUDIO_BYTES + 1)
+        if settings["engine"] == "http-get" and audio.lstrip().startswith(b"{"):
+            if len(audio) > 65536:
+                raise TTSError("TTS 服务返回的链接数据过大")
+            location = json.loads(audio).get("url")
+            if not isinstance(location, str) or not location:
+                raise TTSError("TTS 服务未返回音频链接，请检查额度或凭证")
+            url = urllib.parse.urljoin(endpoint, location)
+            parsed = urllib.parse.urlsplit(url)
+            base = urllib.parse.urlsplit(endpoint)
+            if (parsed.scheme, parsed.netloc) != (base.scheme, base.netloc):
+                raise TTSError("音频链接必须与配音接口同源")
+            with open_request(urllib.request.Request(url), timeout=timeout) as response:
+                audio = response.read(MAX_AUDIO_BYTES + 1)
         if len(audio) > MAX_AUDIO_BYTES:
             raise TTSError("TTS 音频超过 32 MiB 限制")
         if len(audio) < 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
@@ -134,6 +181,10 @@ def synthesize_raw(text, out, settings, tools, *, legacy=False, opener=None):
 def audio_filters(settings, sample_rate=48000):
     pitch = settings.get("pitch_semitones", 0)
     filters = []
+    if settings.get("engine") in ("http-get", "openai") and settings["volume"] != 1:
+        filters.append(f"volume={settings['volume']}")
+    if settings.get("engine") == "http-get" and settings["speed"] != 1:
+        filters.append(f"atempo={settings['speed']}")
     if pitch:
         filters.append(f"rubberband=tempo=1:pitch={2 ** (pitch / 12):.12f}:formant=preserved:pitchq=quality")
     for name, frequency in (("low_gain_db", 120), ("mid_gain_db", 1000), ("high_gain_db", 4000)):

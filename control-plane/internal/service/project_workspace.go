@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
@@ -31,6 +32,7 @@ type projectWorkspace struct {
 	session          string
 	revision         uint64
 	dirty            bool
+	recovery         recoveryState
 	closing          bool
 	root             string
 	recent           []project.Recent
@@ -42,6 +44,20 @@ type projectWorkspace struct {
 	draining         map[string]string
 	timelineReceipts map[string]timelineReceipt
 	drawHistories    map[string]*drawEditHistory
+}
+
+// generation includes background metadata edits that leave the editing revision unchanged.
+type recoveryState struct {
+	generation  uint64
+	written     uint64
+	lastSuccess time.Time
+	failure     string
+}
+
+// Caller holds w.mu.
+func (w *projectWorkspace) markDirty() {
+	w.dirty = true
+	w.recovery.generation++
 }
 
 type projectContextKey struct{}
@@ -99,7 +115,7 @@ func (s *Service) UpdateProjectWorkspaceState(ctx context.Context, session strin
 	}
 	if skillHash(w.document.Workspace) != skillHash(state) {
 		w.document.Workspace = state
-		w.dirty = true
+		w.markDirty()
 		w.revision++
 	}
 	w.mu.Unlock()
@@ -152,7 +168,9 @@ func (s *Service) ConfigureProjectWorkspace(ctx context.Context) error {
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				_ = s.WriteProjectRecovery(ctx)
+				if err := s.WriteProjectRecovery(ctx); err != nil {
+					slog.Warn("工程自动恢复副本写入失败", "error", err)
+				}
 				cancel()
 			}
 		}
@@ -236,6 +254,7 @@ func (s *Service) ProjectWorkspace(ctx context.Context) (project.Session, error)
 	var document *project.AvpDocument
 	if w.document != nil {
 		snapshot := *w.document
+		snapshot.RuntimeVersion = 0
 		snapshot.Runtime = nil
 		snapshot.FileReferences = nil
 		snapshot.Sequences = slices.Clone(snapshot.Sequences)
@@ -300,18 +319,23 @@ func (s *Service) ProjectWorkspace(ctx context.Context) (project.Session, error)
 	return view, nil
 }
 
-func (s *Service) markProjectDirty(name string) {
+func projectRuntimeEvent(name string) bool {
+	// Workspace commands track their own mutations. Global configuration and
+	// diagnostics are outside the AVP snapshot.
+	return !(strings.HasPrefix(name, "workspace.") || strings.HasPrefix(name, "capability.") || strings.HasPrefix(name, "audit.") || strings.HasPrefix(name, "profile.") || strings.HasPrefix(name, "skill.changed") || strings.HasPrefix(name, "tts.template."))
+}
+
+func (s *Service) recordProjectChange(edit bool) {
 	w := s.workspace
 	if w == nil {
 		return
 	}
-	if strings.HasPrefix(name, "workspace.") || strings.HasPrefix(name, "capability.") || strings.HasPrefix(name, "audit.") || strings.HasPrefix(name, "profile.") || strings.HasPrefix(name, "skill.changed") || strings.HasPrefix(name, "tts.template.") {
-		return
-	}
 	w.mu.Lock()
 	if w.document != nil {
-		w.dirty = true
-		w.revision++
+		w.markDirty()
+		if edit {
+			w.revision++
+		}
 		w.document.Project.UpdatedAt = s.autoNow()
 	}
 	w.mu.Unlock()
@@ -345,27 +369,28 @@ func (s *Service) ProviderPolicy() ProviderPolicy {
 func (s *Service) captureProject(ctx context.Context) (*project.AvpDocument, uint64, error) {
 	w := s.workspace
 	w.mu.Lock()
-	doc, revision := cloneProject(w.document), w.revision
+	doc, generation := cloneProject(w.document), w.recovery.generation
 	w.mu.Unlock()
 	if doc == nil {
-		return nil, revision, model.ErrInvalidState
+		return nil, generation, model.ErrInvalidState
 	}
 	snapshot, err := s.st.ProjectSnapshot(ctx)
 	if err != nil {
-		return nil, revision, err
+		return nil, generation, err
 	}
 	doc.Runtime, err = json.Marshal(snapshot)
 	if err != nil {
-		return nil, revision, err
+		return nil, generation, err
 	}
+	doc.RuntimeVersion = project.RuntimeSnapshotVersion
 	if err = s.captureProjectScripts(ctx, doc); err != nil {
-		return nil, revision, err
+		return nil, generation, err
 	}
 	if err = s.captureProjectOutputs(ctx, doc); err != nil {
-		return nil, revision, err
+		return nil, generation, err
 	}
 	doc.Upgrade()
-	return doc, revision, nil
+	return doc, generation, nil
 }
 
 func (s *Service) WriteProjectRecovery(ctx context.Context) error {
@@ -376,25 +401,53 @@ func (s *Service) WriteProjectRecovery(ctx context.Context) error {
 	w.op.Lock()
 	defer w.op.Unlock()
 	w.mu.Lock()
-	dirty, path := w.dirty, w.path
+	generation, path := w.recovery.generation, w.path
+	needsWrite := w.dirty && generation != w.recovery.written
 	w.mu.Unlock()
-	if !dirty {
+	if !needsWrite {
 		return nil
+	}
+	// Only the captured generation is acknowledged. Changes published while
+	// collecting the snapshot remain pending for the next tick.
+	fail := func(stage string, err error) error {
+		// The downloadable report can include an OS error description, but
+		// never the enclosing PathError or database error containing user data.
+		message := stage
+		var errno syscall.Errno
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			message += "（操作超时）"
+		case errors.As(err, &errno):
+			message += "（" + errno.Error() + "）"
+		}
+		w.mu.Lock()
+		w.recovery.failure = message
+		w.mu.Unlock()
+		return fmt.Errorf("%s: %w", stage, err)
 	}
 	doc, _, err := s.captureProject(ctx)
 	if err != nil {
-		return err
+		return fail("采集工程快照失败", err)
 	}
 	base := filepath.Join(w.root, "recovery", doc.Project.ID)
 	if err = project.WriteAtomic(base+".avp", doc); err != nil {
-		return err
+		return fail("写入恢复副本失败", err)
 	}
-	return project.WriteAtomic(base+".json", project.Recovery{Path: path, Name: doc.Project.Name, RecoveryPath: base + ".avp", UpdatedAt: s.autoNow()})
+	completed := s.autoNow()
+	if err = project.WriteAtomic(base+".json", project.Recovery{Path: path, Name: doc.Project.Name, RecoveryPath: base + ".avp", UpdatedAt: completed}); err != nil {
+		return fail("写入恢复索引失败", err)
+	}
+	w.mu.Lock()
+	w.recovery.written = generation
+	w.recovery.lastSuccess = completed
+	w.recovery.failure = ""
+	w.mu.Unlock()
+	return nil
 }
 
 func (s *Service) saveProjectFile(ctx context.Context, target string) error {
 	w := s.workspace
-	doc, revision, err := s.captureProject(ctx)
+	doc, generation, err := s.captureProject(ctx)
 	if err != nil {
 		return err
 	}
@@ -419,14 +472,18 @@ func (s *Service) saveProjectFile(ctx context.Context, target string) error {
 		return err
 	}
 	w.mu.Lock()
-	if w.revision == revision {
+	savedCurrent := w.recovery.generation == generation
+	if savedCurrent {
 		w.dirty = false
+		w.recovery.failure = ""
 		w.document = doc
 	}
 	w.path = target
 	w.mu.Unlock()
-	_ = os.Remove(filepath.Join(w.root, "recovery", doc.Project.ID+".avp"))
-	_ = os.Remove(filepath.Join(w.root, "recovery", doc.Project.ID+".json"))
+	if savedCurrent {
+		_ = os.Remove(filepath.Join(w.root, "recovery", doc.Project.ID+".avp"))
+		_ = os.Remove(filepath.Join(w.root, "recovery", doc.Project.ID+".json"))
+	}
 	s.rememberProject(target, doc.Project.Name)
 	return nil
 }
@@ -603,7 +660,11 @@ func (s *Service) ProjectFileCommand(ctx context.Context, action string, req Pro
 	}
 	w.session = newID("session")
 	w.revision++
-	w.dirty = action == "recover" || incoming != nil && incoming.Migrated
+	w.recovery = recoveryState{}
+	w.dirty = false
+	if action == "recover" || incoming != nil && incoming.Migrated {
+		w.markDirty()
+	}
 	w.undo = nil
 	w.undoCursor = 0
 	w.timelineReceipts = nil

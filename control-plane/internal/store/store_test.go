@@ -12,6 +12,31 @@ import (
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/store"
 )
 
+func TestProjectSnapshotColumnCompatibilityGuards(t *testing.T) {
+	st := mustOpen(t)
+	ctx := t.Context()
+	if _, err := st.DB().ExecContext(ctx, "ALTER TABLE vac_projects ADD COLUMN label TEXT DEFAULT 'new'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		data store.ProjectTable
+	}{
+		{"missing required column", store.ProjectTable{Columns: []string{"id", "version"}}},
+		{"no columns", store.ProjectTable{}},
+		{"unknown column", store.ProjectTable{Columns: []string{"id", "version", "body", "unknown"}}},
+		{"duplicate column", store.ProjectTable{Columns: []string{"id", "version", "version"}}},
+		{"reordered columns", store.ProjectTable{Columns: []string{"body", "version", "id"}}},
+		{"short row", store.ProjectTable{Columns: []string{"id", "version", "body"}, Rows: [][]any{{"old", 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := st.RestoreProject(ctx, store.ProjectSnapshot{"vac_projects": tc.data}); err == nil {
+				t.Fatal("invalid snapshot accepted")
+			}
+		})
+	}
+}
+
 // mustOpen opens a store on a fresh temp DB and fails the test on any error.
 // t.TempDir() returns backslash-separated absolute paths on Windows; modernc
 // SQLite handles those directly, so no path rewriting happens here.

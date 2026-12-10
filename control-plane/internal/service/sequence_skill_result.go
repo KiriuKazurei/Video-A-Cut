@@ -161,7 +161,7 @@ func (s *Service) importSequenceSkillResult(ctx context.Context, projectID, sequ
 		w.timelineReceipts[key] = timelineReceipt{Hash: hash}
 	}
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	view := timelineView(cloneProject(draft), draft.Sequences[index], w.session, w.revision)
 	w.mu.Unlock()
 	if err = s.refreshProjectMedia(ctx); err != nil {

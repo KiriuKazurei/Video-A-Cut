@@ -65,7 +65,7 @@ def local_capability(cfg):
             ready = tools and (not settings['pitch_semitones'] or runtime['pitch_available'])
             if settings['engine'] == 'sapi':
                 ready = ready and settings['voice'] in voices
-            else:
+            elif settings.get('token_env'):
                 ready = ready and bool(os.environ.get(settings['token_env']))
         except Exception:
             pass

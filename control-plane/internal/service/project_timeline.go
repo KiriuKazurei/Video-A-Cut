@@ -264,7 +264,7 @@ func (s *Service) ManageSequence(ctx context.Context, projectID string, req Sequ
 	}
 	w.timelineReceipts[key] = timelineReceipt{Hash: hash}
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	w.mu.Unlock()
 	s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": req.SequenceID})
 	return s.ProjectWorkspace(ctx)
@@ -359,7 +359,7 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 			}
 		}
 		w.document = draft
-		w.dirty = true
+		w.markDirty()
 		view := timelineView(draft, *seq, w.session, w.revision)
 		if w.timelineReceipts == nil {
 			w.timelineReceipts = map[string]timelineReceipt{}
@@ -484,7 +484,7 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 	w.mu.Lock()
 	w.document = draft
 	w.revision++
-	w.dirty = true
+	w.markDirty()
 	draft.Project.UpdatedAt = s.autoNow()
 	view := timelineView(cloneProject(draft), draft.Sequences[index], w.session, w.revision)
 	if w.timelineReceipts == nil {

@@ -23,7 +23,7 @@ from pathlib import Path
 from .content import (ClipEvidence, ContentError, ContentProvider, SceneDecision,
                       make_content_provider, narration_draft_hash, validate_narration, validate_scenes)
 from .sampling import SamplingBudgetTracker, SamplingError, SamplingLimits, sample_clip_frames
-from .tts import TTSError, legacy_settings, sapi_script, synthesize
+from .tts import TTSError, external_service, legacy_settings, sapi_script, synthesize
 
 SAMPLING_CONFIG_VERSION = "sampling-v1"
 _HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -783,7 +783,7 @@ def tts(ctx: StageContext) -> dict:
             voice_config = line.get('script_voice')
             line_settings = voice_config['settings'] if voice_config else settings
             offset = voice_config.get('offset_seconds', 0.) if voice_config else 0.
-            if voice_config and line_settings.get('engine') == 'stepfun' and not voice_config.get('accept_external'):
+            if voice_config and external_service(line_settings) and not voice_config.get('accept_external'):
                 raise StageFailure('fixed script voice has no external consent')
             raw = Path(tmp) / f"{line['id']}.wav"
             try:

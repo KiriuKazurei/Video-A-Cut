@@ -138,13 +138,23 @@ func (s *Service) Bus() *events.Bus {
 	return b
 }
 
-// publish fans one envelope out to every subscriber of name.
-//
-// A nil bus is the supported configuration, so publishing is a no-op there
-// rather than a panic: the write path must succeed whether or not anybody is
-// listening for it.
+// Persisted runtime changes need saving even when there are no SSE listeners.
+// They do not invalidate the editor's optimistic concurrency token.
 func (s *Service) publish(name string, payload any) {
-	s.markProjectDirty(name)
+	if projectRuntimeEvent(name) {
+		s.recordProjectChange(false)
+	}
+	s.notify(name, payload)
+}
+
+// For committed content edits whose workspace revision is not advanced
+// directly by the command (for example a script stored in SQLite).
+func (s *Service) publishProjectEdit(name string, payload any) {
+	s.recordProjectChange(true)
+	s.notify(name, payload)
+}
+
+func (s *Service) notify(name string, payload any) {
 	b := s.Bus()
 	if b == nil {
 		return

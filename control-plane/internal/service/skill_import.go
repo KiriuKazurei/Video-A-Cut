@@ -155,7 +155,7 @@ func (s *Service) ImportProjectMedia(ctx context.Context, actor, id string, req 
 		return auditTx(ctx, tx, actor, "project.media.import", id, assetID)
 	})
 	if err == nil {
-		s.publish("project.changed", map[string]any{"project_id": id})
+		s.publishProjectEdit("project.changed", map[string]any{"project_id": id})
 		err = s.mirrorProject(p)
 	}
 	return p, err

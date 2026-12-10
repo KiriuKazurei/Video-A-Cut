@@ -83,6 +83,6 @@ func (s *Service) moveResourceHistory(ctx context.Context, action string) (proje
 			})
 		}
 	}
-	s.publish("resource.changed", map[string]any{"project_id": s.CurrentProjectID(), "resource_id": target.ID})
+	s.publishProjectEdit("resource.changed", map[string]any{"project_id": s.CurrentProjectID(), "resource_id": target.ID})
 	return s.ProjectWorkspace(ctx)
 }
