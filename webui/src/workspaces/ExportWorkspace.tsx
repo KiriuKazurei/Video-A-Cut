@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Card, Col, Collapse, Empty, Flex, Form, Input, List, Row, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Col, Collapse, Empty, Flex, Form, Input, List, Row, Segmented, Skeleton, Tabs, Tag, Typography } from 'antd';
 import { useQuery, type UseMutationResult, type UseQueryResult } from '@tanstack/react-query';
 import type { Asset, AuditLog, CreateTask, Task } from '../types';
 import { parseDependsOn } from '../types';
@@ -50,6 +50,7 @@ interface ExportWorkspaceProps {
  */
 export function ExportWorkspace({ route, navigate, asset, selection, audit, task, watchedTaskId, onWatchTask, createTask }: ExportWorkspaceProps) {
   const { exportSection = 'delivery' } = route;
+  const [deliverySource, setDeliverySource] = useState<'main' | 'script' | 'skill'>('main');
   const [selectedFileKeyByAsset, setSelectedFileKeyByAsset] = useState<Record<string, string>>({});
   const files = useDeliveryFiles(asset);
 
@@ -191,9 +192,26 @@ export function ExportWorkspace({ route, navigate, asset, selection, audit, task
           children: (
             <div className="section-content" data-nav-anchor={section.id} tabIndex={-1}>
               {section.id === 'delivery' && (
+                <Flex vertical gap={16}>
+                  <Flex justify="space-between" align="center" wrap gap={8}>
+                    <Segmented
+                      aria-label="交付来源视图"
+                      value={deliverySource}
+                      onChange={(value) => setDeliverySource(value as 'main' | 'script' | 'skill')}
+                      options={[
+                        { value: 'main', label: '主成片与交付包' },
+                        { value: 'script', label: '脚本交付', disabled: !asset },
+                        { value: 'skill', label: 'Skill 运行交付' }
+                      ]}
+                    />
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>一次聚焦一套交付视图，避免多个播放器混杂。</Typography.Text>
+                  </Flex>
+                  {deliverySource === 'script' && asset && (
+                    <ScriptDeliveryPanel key={asset.asset_id} assetId={asset.asset_id} active={route.workspace === 'export' && exportSection === 'delivery'} />
+                  )}
+                  {deliverySource === 'skill' && <SkillDeliveryModule />}
+                  {deliverySource === 'main' && (
                 <Row gutter={[24, 24]}>
-                  {asset && <Col span={24}><ScriptDeliveryPanel key={asset.asset_id} assetId={asset.asset_id} active={route.workspace === 'export' && exportSection === 'delivery'} /></Col>}
-                  <Col span={24}><SkillDeliveryModule /></Col>
                   <Col xs={24} xl={14}>
                     <Flex vertical gap={12}>
                       <Monitor 
@@ -220,6 +238,8 @@ export function ExportWorkspace({ route, navigate, asset, selection, audit, task
                     />
                   </Col>
                 </Row>
+                  )}
+                </Flex>
               )}
               {section.id === 'tasks' && (
                 <Flex vertical gap={16}>
@@ -313,7 +333,7 @@ export function ExportWorkspace({ route, navigate, asset, selection, audit, task
 
                   <Card size="small" className="task-pick-list" title="当前相关任务" extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>{asset ? `${pickList.length} 条` : '未选资产'}</Typography.Text>}>
                     {!asset && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请先在左侧选择素材。" />}
-                    {asset && linkedTasks.isFetching && pickList.length === 0 && <Typography.Text type="secondary">正在读取任务列表…</Typography.Text>}
+                    {asset && linkedTasks.isFetching && pickList.length === 0 && <Skeleton active paragraph={{ rows: 2 }} />}
                     {asset && !linkedTasks.isFetching && pickList.length === 0 && (
                       <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有任务。通常在「运行准备」启动流程后会出现在这里。" />
                     )}
@@ -363,6 +383,21 @@ export function ExportWorkspace({ route, navigate, asset, selection, audit, task
                     isPending={task.isPending}
                     isError={task.isError}
                     error={task.error}
+                    retrying={createTask.isPending}
+                    onRetry={(failedTask) => {
+                      createTask.mutate({
+                        task_id: `task_${crypto.randomUUID()}`,
+                        asset_id: failedTask.asset_id || asset?.asset_id || '',
+                        type: failedTask.type,
+                        agent_role: failedTask.agent_role,
+                        depends_on: failedTask.depends_on
+                      }, {
+                        onSuccess: (created) => {
+                          setSessionTaskIds((prev) => (prev.includes(created.task_id) ? prev : [created.task_id, ...prev]));
+                          onWatchTask?.(created.task_id);
+                        }
+                      });
+                    }}
                   />
                 </Flex>
               )}

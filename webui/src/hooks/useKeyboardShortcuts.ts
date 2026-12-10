@@ -11,6 +11,7 @@ interface UseKeyboardShortcutsOptions {
   navigate: (state: Partial<RouteState>) => void;
   onOpenHelp: () => void;
   isHelpOpen?: boolean;
+  canNavigateWorkspace?: (workspace: WorkspaceId) => boolean;
 }
 
 /** 判断当前焦点是否在文本输入、下拉选框或可编辑容器内 */
@@ -110,7 +111,8 @@ export function useKeyboardShortcuts({
   route,
   navigate,
   onOpenHelp,
-  isHelpOpen
+  isHelpOpen,
+  canNavigateWorkspace
 }: UseKeyboardShortcutsOptions) {
   const { workspace } = route;
 
@@ -138,6 +140,19 @@ export function useKeyboardShortcuts({
       navigate({ settingsCategory: SETTINGS_CATEGORIES[nextIdx].id });
     }
   }, [workspace, route.editingSection, route.exportSection, route.settingsCategory, navigate]);
+
+  useEffect(() => {
+    if (!isHelpOpen) return;
+    const onCaptureClose = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !isTypingContext(e.target) && (e.key === '?' || (e.shiftKey && e.key === '/'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenHelp();
+      }
+    };
+    window.addEventListener('keydown', onCaptureClose, true);
+    return () => window.removeEventListener('keydown', onCaptureClose, true);
+  }, [isHelpOpen, onOpenHelp]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -176,20 +191,18 @@ export function useKeyboardShortcuts({
       // 1–6 follow the top nav: 资源、编辑、绘制、模板库、导出、TTS. Settings and the old review page have no digit.
       const workspaceKey = WORKSPACE_KEYS[e.key];
       if (workspaceKey && !isInteractiveControl(e.target)) {
+        if (canNavigateWorkspace && !canNavigateWorkspace(workspaceKey)) {
+          return;
+        }
         e.preventDefault();
         navigate({ workspace: workspaceKey });
         return;
       }
 
-      // [ 与 ] 切换二级分区
-      if (e.key === '[') {
+      // [ 与 ] 仅在存在可见二级分区的工作区（导出 / 设置）且焦点不在交互控件上时切换
+      if ((e.key === '[' || e.key === ']') && !isInteractiveControl(e.target) && (workspace === 'export' || workspace === 'settings')) {
         e.preventDefault();
-        cycleSection(false);
-        return;
-      }
-      if (e.key === ']') {
-        e.preventDefault();
-        cycleSection(true);
+        cycleSection(e.key === ']');
         return;
       }
 
@@ -250,5 +263,5 @@ export function useKeyboardShortcuts({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [navigate, cycleSection, onOpenHelp, isHelpOpen, workspace, route.editingSection]);
+  }, [navigate, cycleSection, onOpenHelp, isHelpOpen, canNavigateWorkspace, workspace, route.editingSection]);
 }

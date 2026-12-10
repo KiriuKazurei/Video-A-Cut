@@ -18,7 +18,7 @@ interface EditorContext {
  command:(operations:TimelineOperation[],label:string)=>Promise<void>; switchSequence:(id:string)=>void; manageSequence:(action:string,id?:string)=>Promise<void>;
  marker:(kind?:'point'|'in'|'out',source?:boolean)=>void; addResource:(id:string,track?:string,at?:number,mode?:string)=>Promise<void>;
  copy:(cut?:boolean,ids?:string[])=>void; paste:()=>Promise<void>; remove:(ripple?:boolean)=>Promise<void>; split:()=>Promise<void>;
- program:RefObject<HTMLVideoElement|null>; source:RefObject<HTMLVideoElement|null>; play:()=>void;
+ program:RefObject<HTMLVideoElement|null>; source:RefObject<HTMLVideoElement|null>; play:()=>void; playing:boolean; setPlaying:(value:boolean)=>void;
  preview?:SequencePreview; previewURL?:string; framePreviewURL?:string; framePreviewDiagnostics?:SequenceFrameDiagnostics; framePreviewLoading:boolean; inspectFrame:()=>void; inspectingFrame:boolean; inspectFrameError:boolean; previewLoading:boolean; previewError:string; refreshPreview:()=>void; exportVideo:()=>Promise<void>;
  exportStatus:ExportStatus; dismissExport:()=>void;
 }
@@ -50,9 +50,9 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  const dismissExport=()=>{stopExportTimer();setExportStatus(idleExport);};
  const busy=useRef(false),currentSequence=useRef(sequenceId),clipboard=useRef<ClipboardTrack[]>([]),clipboardRate=useRef(30);
  const playback=useRef<ProgramPlayer|null>(null);
- const [playbackReady,setPlaybackReady]=useState(false),[playbackMeter,setPlaybackMeter]=useState<HTMLMediaElement|null>(null),[fallbackVersion,setFallbackVersion]=useState(''),[legacyVersion,setLegacyVersion]=useState(''),[playbackAttempt,setPlaybackAttempt]=useState(0);
+ const [playbackReady,setPlaybackReady]=useState(false),[playing,setPlaying]=useState(false),[playbackMeter,setPlaybackMeter]=useState<HTMLMediaElement|null>(null),[fallbackVersion,setFallbackVersion]=useState(''),[legacyVersion,setLegacyVersion]=useState(''),[playbackAttempt,setPlaybackAttempt]=useState(0);
  const program=useRef<HTMLVideoElement>(null),source=useRef<HTMLVideoElement>(null),focused=useRef(false);
- const stopEditorPlayers=()=>{playback.current?.pause();program.current?.pause();source.current?.pause();};
+ const stopEditorPlayers=()=>{playback.current?.pause();program.current?.pause();source.current?.pause();setPlaying(false);};
  const headRate=useRef({session:session?.id,id:sequenceId,rate:sequence?fpsValue(sequence.fps):0});
  useEffect(()=>{const rate=sequence?fpsValue(sequence.fps):0,previous=headRate.current;if(previous.session===session?.id&&previous.id===sequenceId&&previous.rate>0&&rate>0&&rate!==previous.rate)updatePosition({head:Math.round(head*rate/previous.rate)});headRate.current={session:session?.id,id:sequenceId,rate};},[session?.id,sequenceId,sequence?.fps.num,sequence?.fps.den]);
  useEffect(()=>{clipboard.current=[];setWantedSequence('');},[session?.id]);
@@ -62,7 +62,7 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
   stopEditorPlayers();setSelected([]);setSelectedTrack('');setError('');currentSequence.current=sequenceId;
   return ()=>{stopEditorPlayers();void client.cancelQueries({queryKey:['timeline',session?.id,projectId,sequenceId]});void client.cancelQueries({queryKey:['sequence-preview',session?.id,projectId,sequenceId]});void client.cancelQueries({queryKey:['sequence-frame',session?.id,projectId,sequenceId]});if(active&&session?.id&&sequenceId)void timelineApi.releaseFrame(projectId,sequenceId,session.id).catch(()=>{});};
  },[session?.id,sequenceId,active]);
- useEffect(()=>{const focus=(event:FocusEvent)=>{const target=event.target;if(target instanceof HTMLElement && !target.closest('.project-menu-bar,[role=menu]')) focused.current=!!target.closest('.sequence-timeline,.editor-monitor,.timeline-inspector');};document.addEventListener('focusin',focus);return()=>document.removeEventListener('focusin',focus);},[]);
+ useEffect(()=>{const focus=(event:FocusEvent)=>{const target=event.target;if(target instanceof HTMLElement && !target.closest('.project-menu-bar,[role=menu]')) focused.current=!!target.closest('.unified-editor,.sequence-timeline,.editor-monitor,.timeline-inspector');};document.addEventListener('focusin',focus);return()=>document.removeEventListener('focusin',focus);},[]);
  const scope=JSON.stringify([session?.id,projectId,sequenceId]);
  const version=view?.content_version??'';
  const previewSettled=!!version&&(settled.scope!==scope||settled.version===version);
@@ -83,6 +83,7 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
   if(inspectingFrame){setInspectIdentity('');return;}
   playback.current?.pause();
   program.current?.pause();
+  setPlaying(false);
   setInspectIdentity(identity);
  };
  const end=Math.max(0,...renderedTracks.flatMap(t=>t.clips.map(c=>c.at+c.duration)));
@@ -105,7 +106,7 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  const preview=active&&!sourceUnavailable&&previewQuery.data?.content_version===view?.content_version?previewQuery.data:undefined;
  const framePreviewURL=active&&!sourceUnavailable&&frameTarget.identity===identity&&frameQuery.data&&frameQuery.data.content_version===view?.content_version&&frameQuery.data.frame===targetFrame?frameQuery.data.image:undefined;
  const framePreviewLoading=nonempty&&!preview&&(!framePreviewURL||frameQuery.isFetching)&&!frameQuery.isError;
- const select=(ids:string[],separate=false)=>{setSelected(sequence?linkedSelection(sequence,ids,separate):ids);const resource=sequence?.tracks.flatMap(t=>t.clips).find(c=>c.id===ids[0])?.resource_id;if(sequence?.tracks.some(t=>t.kind==='code'&&t.clips.some(c=>ids.includes(c.id))))window.dispatchEvent(new Event('vac:open-script-dock'));if(resource&&resource!==project.selectedId)void project.selectResource(resource);};
+ const select=(ids:string[],separate=false)=>{setSelected(sequence?linkedSelection(sequence,ids,separate):ids);const resource=sequence?.tracks.flatMap(t=>t.clips).find(c=>c.id===ids[0])?.resource_id;if(sequence?.tracks.some(t=>t.kind==='code'&&t.clips.some(c=>ids.includes(c.id))))window.dispatchEvent(new Event('vac:open-properties-dock'));if(resource&&resource!==project.selectedId)void project.selectResource(resource);};
  const command=async(operations:TimelineOperation[],label:string)=>{
   if(!view || !session || busy.current)return;busy.current=true;setPending(true);setError('');const owner=sequenceId;
   try{await project.flushEditors();stopEditorPlayers();const flushed=client.getQueryData<TimelineView>(key)??view;
@@ -161,7 +162,7 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  };
  const remove=(ripple=true)=>command([{type:'clip.delete',clip_ids:selected,mode:ripple?'ripple':'delete',unlinked:!!sequence&&omitsLinkedPartner(sequence,selected)}],ripple?'波纹删除':'删除留空隙');
  const split=()=>{const ids=selected.length?selected:sequence?.tracks.flatMap(t=>t.clips).filter(c=>c.at<head&&c.at+c.duration>head).map(c=>c.id);return command([{type:'clip.split',clip_ids:ids,at:head,unlinked:!!sequence&&!!ids&&omitsLinkedPartner(sequence,ids)}],'分割片段');};
- const play=()=>{setInspectIdentity('');if(playback.current){playback.current.toggle();return;}const media=program.current;if(!media || (!preview&&playbackPlan?.mode!=='cached'))return;if(media.paused)void media.play().catch(reason=>setError(errorText(reason)));else media.pause();};
+ const play=()=>{setInspectIdentity('');if(playback.current){const next=!playing;playback.current.toggle();setPlaying(next);return;}const media=program.current;if(!media || (!preview&&playbackPlan?.mode!=='cached'))return;if(media.paused){void media.play().then(()=>setPlaying(true)).catch(reason=>{setPlaying(false);setError(errorText(reason));});}else{media.pause();setPlaying(false);}};
  const exportVideo=async()=>{
   try{
    if(!view || !session || exportStatus.active)return;
@@ -201,12 +202,12 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
    const key=event.key.toLowerCase(),ctrl=event.ctrlKey||event.metaKey;let action:(()=>unknown)|undefined;
    if(!ctrl&&[' ','arrowleft','arrowright'].includes(key)&&event.target instanceof HTMLElement&&event.target.closest('button,a[href]'))return;
    if(ctrl){if(key==='k')action=split;else if(['c','v','x','z','y'].includes(key))action=()=>dispatch(key==='c'?'copy':key==='v'?'paste':key==='x'?'cut':key==='y'||event.shiftKey?'redo':'undo');}
-   else if(key==='v')action=()=>setTool('select');else if(key==='c')action=()=>setTool('razor');else if(key==='m')action=()=>marker();else if(key==='i'||key==='o')action=()=>marker(key==='i'?'in':'out');else if(key===' ')action=play;else if(key==='arrowleft'||key==='arrowright')action=()=>setHead(head+(key==='arrowright'?1:-1));else if(key==='delete')action=()=>remove(!event.shiftKey);
+   else if(key==='v')action=()=>setTool('select');else if(key==='c')action=()=>setTool('razor');else if(key==='m')action=()=>marker();else if(key==='i'||key==='o')action=()=>marker(key==='i'?'in':'out');else if(key===' ')action=play;else if(key==='arrowleft'||key==='arrowright')action=()=>setHead(head+(key==='arrowright'?1:-1));else if(key==='delete'||key==='backspace')action=()=>remove(!event.shiftKey);
    if(action){event.preventDefault();const result=action();if(result instanceof Promise)void result.catch(()=>{});}
   };
   window.addEventListener('keydown',onKey);window.addEventListener('vac:edit-command',onMenu);return()=>{window.removeEventListener('keydown',onKey);window.removeEventListener('vac:edit-command',onMenu);};
  });
- const value:EditorContext=useMemo(()=>({playback,playbackPlan,playbackReady,playbackMeter,setPlaybackMeter,setPlaybackReady,playbackError,playbackAttempt,active,projectId,sequenceId,view,loading:query.isPending,error:error || (query.error?errorText(query.error):''),pending,selected,select,selectedTrack,setSelectedTrack,head,setHead,zoom,setZoom,snap,setSnap,tool,setTool,command,switchSequence,manageSequence,marker,addResource,copy,paste,remove,split,program,source,play,preview,framePreviewURL,framePreviewDiagnostics:framePreviewURL?frameQuery.data?.diagnostics:undefined,framePreviewLoading,inspectFrame,inspectingFrame,inspectFrameError:inspectingFrame&&frameQuery.isError,previewURL:playbackPlan?.mode==='cached'?timelineApi.previewURL(projectId,sequenceId,playbackPlan.content_version):preview?timelineApi.previewURL(projectId,sequenceId,preview.content_version):undefined,previewLoading:nonempty&&!sourceUnavailable&&(playbackPlan?!playbackReady:!preview&&!previewQuery.isError),previewError:sourceUnavailable?'源素材缺失或发生变化，请在资源管理重新定位或确认后更新预览。':previewQuery.error?errorText(previewQuery.error):'',refreshPreview:()=>{setError('');setLegacyVersion('');setFallbackVersion('');setPlaybackAttempt(value=>value+1);void playbackQuery.refetch();void client.invalidateQueries({queryKey:previewKey});void client.invalidateQueries({queryKey:frameKey});},exportVideo,exportStatus,dismissExport}),[playbackPlan,playbackReady,playbackMeter,playbackAttempt,active,projectId,sequenceId,view,query.isPending,query.error,error,pending,selected,selectedTrack,head,zoom,snap,tool,preview,framePreviewURL,frameQuery.data?.diagnostics,framePreviewLoading,inspectingFrame,frameQuery.isError,identity,previewQuery.isFetching,previewQuery.error,previewSettled,sourceUnavailable,project,exportStatus]);
+ const value:EditorContext=useMemo(()=>({playback,playbackPlan,playbackReady,playbackMeter,setPlaybackMeter,setPlaybackReady,playbackError,playbackAttempt,active,projectId,sequenceId,view,loading:query.isPending,error:error || (query.error?errorText(query.error):''),pending,selected,select,selectedTrack,setSelectedTrack,head,setHead,zoom,setZoom,snap,setSnap,tool,setTool,command,switchSequence,manageSequence,marker,addResource,copy,paste,remove,split,program,source,play,playing,setPlaying,preview,framePreviewURL,framePreviewDiagnostics:framePreviewURL?frameQuery.data?.diagnostics:undefined,framePreviewLoading,inspectFrame,inspectingFrame,inspectFrameError:inspectingFrame&&frameQuery.isError,previewURL:playbackPlan?.mode==='cached'?timelineApi.previewURL(projectId,sequenceId,playbackPlan.content_version):preview?timelineApi.previewURL(projectId,sequenceId,preview.content_version):undefined,previewLoading:nonempty&&!sourceUnavailable&&(playbackPlan?!playbackReady:!preview&&!previewQuery.isError),previewError:sourceUnavailable?'源素材缺失或发生变化，请在资源管理重新定位或确认后更新预览。':previewQuery.error?errorText(previewQuery.error):'',refreshPreview:()=>{setError('');setLegacyVersion('');setFallbackVersion('');setPlaybackAttempt(value=>value+1);void playbackQuery.refetch();void client.invalidateQueries({queryKey:previewKey});void client.invalidateQueries({queryKey:frameKey});},exportVideo,exportStatus,dismissExport}),[playbackPlan,playbackReady,playing,playbackMeter,playbackAttempt,active,projectId,sequenceId,view,query.isPending,query.error,error,pending,selected,selectedTrack,head,zoom,snap,tool,preview,framePreviewURL,frameQuery.data?.diagnostics,framePreviewLoading,inspectingFrame,frameQuery.isError,identity,previewQuery.isFetching,previewQuery.error,previewSettled,sourceUnavailable,project,exportStatus]);
  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 export function useSequenceEditor(){const context=useContext(Context);if(!context)throw Error('序列编辑器尚未初始化');return context;}

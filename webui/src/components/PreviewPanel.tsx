@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { taskStatusLabel } from './governanceModel';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -318,7 +319,7 @@ export function PreviewPanel({
                     <Space wrap>
                       <SyncOutlined spin style={{ color: 'var(--vac-accent)' }} />
                       <Typography.Text strong>{previewStyleLabel(job)} MP4</Typography.Text>
-                      <Tag color="processing">{job.status}</Tag>
+                      <Tag color="processing">{taskStatusLabel(job.status)}</Tag>
                     </Space>
                     <Button size="small" danger onClick={() => handleCancel(job.preview_id)} disabled={isCanceling} loading={isCanceling && cancelMutation.variables?.previewId === job.preview_id}>取消任务</Button>
                   </Flex>
@@ -344,7 +345,7 @@ export function PreviewPanel({
                             ? '渲染服务已领取，正在准备…'
                             : '成片渲染合成中…'}
                       </Typography.Text>
-                      <Tag color="processing">{inProgressPreview.status}</Tag>
+                      <Tag color="processing">{taskStatusLabel(inProgressPreview.status)}</Tag>
                     </Space>
                     <Button
                       size="small"
@@ -562,7 +563,7 @@ export function PreviewPanel({
                                               : 'processing'
                                       }
                                     >
-                                      {p.status}
+                                      {taskStatusLabel(p.status)}
                                     </Tag>
                                     {p.invalidated && <Tag color="warning">已失效</Tag>}
                                     {p.is_current && <Tag color="blue">当前导出</Tag>}

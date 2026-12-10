@@ -71,6 +71,7 @@
 .track-head-controls { display:flex; align-items:center; gap:0; min-height:22px; }
 .track-head-controls .ant-btn { width:22px; min-width:22px; height:22px; padding:0; color:var(--vac-muted); }
 .track-head-controls .ant-btn.is-on { color:var(--vac-accent); }
+.track-head-controls .ant-btn.is-warn { color:var(--vac-warning-text); }
 .track-head-controls .ant-btn:hover { color:var(--vac-text); }
 .track-heading .timecode-readout,.track-heading .timecode-input { max-width:136px; }
 .timecode-readout { border:1px solid var(--vac-hairline); background:var(--vac-control); color:var(--vac-text); border-radius:2px; padding:0 6px; min-height:22px; font:inherit; font-variant-numeric:tabular-nums; font-size:12px; cursor:text; }
@@ -169,7 +170,7 @@
 .editor-dock-strip.ant-btn { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; height:auto; min-height:28px; padding:4px 8px; border:0; border-radius:2px; background:var(--vac-control); color:var(--vac-text); font-size:12px; font-weight:500; text-align:left; box-shadow:none; }
 .editor-dock-strip:hover { background:var(--vac-panel); }
 .editor-dock-strip-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.editor-dock-badge { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 4px; border-radius:4px; background:var(--vac-accent); color:#fff; font-size:10px; font-weight:600; line-height:1; flex-shrink:0; }
+.editor-dock-badge { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 4px; border-radius:4px; background:var(--vac-accent); color:var(--vac-bg); font-size:10px; font-weight:600; line-height:1; flex-shrink:0; }
 .editor-right-dock.is-strip-only .editor-dock-badge { position:absolute; top:4px; inset-inline-end:2px; min-width:8px; width:8px; height:8px; padding:0; border-radius:4px; font-size:0; color:transparent; }
 .editor-right-dock.is-strip-only .editor-dock-strip { position:relative; }
 

@@ -25,6 +25,7 @@
 | `--vac-text` | `#E6E6E6` | 主文字 |
 | `--vac-text-2` | `#9A9A9A` | 次文字 |
 | `--vac-accent` | `#5492FF` | 唯一强调色 |
+| `--vac-focus-outline` | `2px solid var(--vac-accent)` | 统一键盘焦点环（`:focus-visible`） |
 | `--vac-clip-video` | `#3E6FB0` | 视频轨默认色，也是预设「默认蓝」 |
 | `--vac-clip-indigo` | `#4556A3` | 视频片段预设「靛」 |
 | `--vac-clip-steel` | `#4A6D88` | 视频片段预设「钢」 |
@@ -112,6 +113,14 @@
 - 不用 `--vac-danger*`、`--vac-warning*`、`--vac-success*`、`--vac-status-cyan` 给代码条、轨道或片段做默认身份色
 - 不把 Ant Design 的语义色当成第二套强调色
 - 不加渐变、发光、`box-shadow`、`text-shadow`、`backdrop-filter`、模糊。侧栏是实色 `Layout.Sider`。`ColorPicker` 内部的选色面是组件本身，页面上不要再画渐变
+
+### 对比度与可访问性（WCAG 2.1 AA）
+
+- **文字对比度硬标准**：正文（13px）与次文字（12px）相对背景的对比度必须 ≥ **4.5:1**；大号标题与非文本交互边界 ≥ **3:1**。
+- **强调色底文字用深色**：`--vac-accent`（`#5492FF`）偏亮，叠 `#FFFFFF` 白字对比度仅 `3.00:1`（不达 AA）。所有实色强调底上的文字（Ant Design `type="primary"` 按钮在 `appTheme` 与 `siderTheme` 中的 `Button.primaryColor`、以及 `.skip-link`）必须使用 `--vac-bg`（`#1E1E1E`，实测对比度 **5.56:1**）。
+- **禁止二次降透明稀释次文字**：`--vac-text-2`（`#9A9A9A`）在 `#1E1E1E`（5.92:1）、`#252525`（5.32:1）、`#2F2F2F`（4.54:1）上已接近 AA 下限，禁止再对 `--vac-text-2` 使用 `color-mix(in srgb, var(--vac-text-2) <百分比>, transparent)` 稀释文字或图标颜色；禁用/阻塞态通过虚线边框、图标或文案区分。
+- **键盘焦点环统一**：`:root` 显式提供 `--vac-focus-outline: 2px solid var(--vac-accent)`，所有可聚焦控件的 `:focus-visible` 统一使用 `--vac-focus-outline`（或 `2px solid var(--vac-accent)`），禁止引用未定义变量或混用其他焦点色。
+- **禁止仅靠颜色传达状态**：锁定、静音、隐藏、警告、错误等状态必须同时配合图标切换或文字标签。
 
 ## 形
 
@@ -271,6 +280,7 @@
 - 页面、列表、表格、提示、空态、资产卡片上的入场 `animation`
 - `codeClips.ts` 必须使用 `--vac-clip-code`，且不得使用强调色或状态色
 - `Timeline.tsx` 的音频条必须使用 `--vac-clip-audio`
+- `style_smoke_test.mjs` 额外校验：`appTheme` 与 `siderTheme` 的 `Button.primaryColor` 为 `WINDOW_BG`、`.skip-link` 使用 `--vac-bg`、`:root` 定义 `--vac-focus-outline`、`styles.css` 不对 `--vac-text-2` 做透明稀释
 
 机器门不替代人工查看：控件是不是 Ant Design、侧栏是不是实色、焦点、状态色有没有被当成身份色、顶栏是不是六项、脚本展开时时间线还能不能编、页边和标题是否符合上面的分档。
 
@@ -288,6 +298,7 @@
 - 改过界面时，再跑 `npm run test:unit` 和 `npx tsc --noEmit`
 - 顶栏仍是六项等宽，没有新页签
 - 强调色没有涂到片段默认色上；状态色没有变成轨道身份色
+- 强调色实底上的文字使用 `--vac-bg`（对比度 ≥ 4.5:1），次文字未被 `color-mix` 二次降透明
 - 圆角仍在 2–4px，或落在样式门的整段豁免里
 - 没有新增渐变、阴影、模糊或入场位移
 - 编辑仍紧，文书页仍是 28/20/24；绘制仍铺满

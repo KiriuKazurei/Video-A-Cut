@@ -24,8 +24,8 @@ const SHORTCUTS: ShortcutItem[] = [
   { key: 'timeline-split', keys: ['Ctrl', 'K'], action: '在播放头分割所选链接片段', category: '多轨编辑' },
   { key: 'timeline-marker', keys: ['M'], action: '添加时间线标记，备注用作脚本识别名', category: '多轨编辑' },
   { key: 'timeline-in', keys: ['I', '/', 'O'], action: '设置时间线入点 / 出点', category: '多轨编辑' },
-  { key: 'timeline-frame', keys: ['←', '/', '→'], action: '节目逐帧定位', category: '多轨编辑' },
-  { key: 'timeline-ripple', keys: ['Delete'], action: '波纹删除（后续片段闭合空隙）', category: '多轨编辑' },
+  { key: 'timeline-frame', keys: ['←', '/', '→'], action: '时间线内逐帧定位；其余监视器快退 / 快进 2 秒', category: '多轨编辑' },
+  { key: 'timeline-ripple', keys: ['Delete', '/', 'Backspace'], action: '波纹删除（后续片段闭合空隙）', category: '多轨编辑' },
   { key: 'timeline-lift', keys: ['Shift', 'Delete'], action: '删除并留空隙（Lift）', category: '多轨编辑' },
   { key: 'timeline-undo', keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Shift+Z 重做（依当前焦点）', category: '多轨编辑' },
   { key: 'timeline-cancel', keys: ['Esc'], action: '取消当前拖动；属性面板可替代拖拽精确编辑', category: '多轨编辑' },
@@ -41,8 +41,6 @@ const SHORTCUTS: ShortcutItem[] = [
   { key: 'k', keys: ['K'], action: '播放 / 暂停媒体', category: '播放控制' },
   { key: 'j', keys: ['J'], action: '快退 2 秒', category: '播放控制' },
   { key: 'l', keys: ['L'], action: '快进 2 秒', category: '播放控制' },
-  { key: 'left', keys: ['←'], action: '快退 2 秒', category: '播放控制' },
-  { key: 'right', keys: ['→'], action: '快进 2 秒', category: '播放控制' },
   { key: 'help', keys: ['?'], action: '打开 / 关闭快捷键帮助', category: '通用' },
   { key: 'esc', keys: ['Esc'], action: '关闭当前弹窗 / 抽屉', category: '通用' }
 ];
@@ -89,7 +87,7 @@ export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModal
       dataIndex: 'category',
       key: 'category',
       width: 110,
-      render: (cat: string) => <Tag color="blue">{cat}</Tag>
+      render: (cat: string) => <Tag>{cat}</Tag>
     }
   ];
 
@@ -108,7 +106,7 @@ export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModal
       destroyOnHidden
     >
       <Typography.Paragraph type="secondary" style={{ fontSize: 13, marginTop: 4 }}>
-        在非文本输入焦点时生效。按键后直接跳转、控制当前监视器播放，或处理审查项（C / A / N 只在「编辑 › 审查」生效）。
+        在非文本输入焦点时生效。按键后可直接切换工作区、控制监视器播放或操作多轨时间线。
       </Typography.Paragraph>
 
       <Table
@@ -117,6 +115,7 @@ export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModal
         pagination={false}
         size="small"
         bordered
+        scroll={{ y: '55vh' }}
         aria-label="键盘快捷键列表"
       />
 

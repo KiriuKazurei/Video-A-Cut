@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Empty, Flex, Input, Select, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Flex, Input, Select, Skeleton, Space, Spin, Tag, Typography } from 'antd';
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { desktopCommand, isDesktop } from '../desktop';
 import { shotCardsKey, shotFramesKey, shotcraftApi, useShotCards, type ShotCard } from '../shotcraftApi';
@@ -66,17 +66,18 @@ function ShotDetails({ card, active, busy, onDelete, onDownload }: {
       <Typography.Paragraph>{card.summary}</Typography.Paragraph>
       {card.use && <Typography.Text type="secondary">{card.use}</Typography.Text>}
       <Space wrap><Tag>{card.category}</Tag>{card.duration && <Typography.Text type="secondary">{card.duration}</Typography.Text>}</Space>
-      <div className="shotcraft-frame" aria-busy={frame.isFetching}>
-        {image && image.source === frame.data ? <img src={image.url} decoding="async" alt={card.id + ' 效果预览'} /> : frame.isFetching ? <Spin />
-          : <Typography.Text type="secondary">{frame.isError ? '当前选项没有可显示的预览' : '正在准备预览…'}</Typography.Text>}
-      </div>
-      {frame.isError && <Alert type="warning" showIcon message={errorText(frame.error)} />}
+      <Spin spinning={frame.isFetching} tip="正在更新预览…">
+        <div className="shotcraft-frame" aria-busy={frame.isFetching}>
+          {image ? <img src={image.url} decoding="async" alt={card.id + ' 效果预览'} /> : !frame.isFetching
+            ? <Typography.Text type="secondary">{frame.isError ? '预览加载失败' : '正在准备预览…'}</Typography.Text> : null}
+        </div>
+      </Spin>
+      {frame.isError && <Alert type="warning" showIcon message={errorText(frame.error)} action={<Button size="small" onClick={() => void frame.refetch()}>重试预览</Button>} />}
       <Space wrap>
         {card.styles.length > 1 && <Select aria-label="模板变体" value={variant} onChange={setVariant}
           options={card.styles.map(style => ({ value: style.id, label: style.id }))} />}
         <Select aria-label="预览位置" value={position} onChange={setPosition}
           options={[{ value: 0, label: '开头' }, { value: 25, label: '前段' }, { value: 50, label: '中段' }, { value: 75, label: '后段' }, { value: 100, label: '结尾' }]} />
-        {frame.isError && <Button onClick={() => void frame.refetch()}>重试预览</Button>}
       </Space>
       {card.styles.length > 1 && <Typography.Text type="secondary">{card.styles.find(style => style.id === variant)?.description}</Typography.Text>}
       <Space wrap>
@@ -101,16 +102,17 @@ export function ShotcraftWorkspace({ active }: { active: boolean }) {
   const [selected, setSelected] = useState('');
   const change = useMutation({
     mutationFn: async (action: { importFile: File } | { removeID: string }) => {
-      if ('removeID' in action) return shotcraftApi.remove(action.removeID);
+      if ('removeID' in action) { await shotcraftApi.remove(action.removeID); return { kind: 'remove' as const, id: action.removeID }; }
       if (action.importFile.size > 1024 * 1024) throw new Error('JSON 文件不得超过 1 MiB');
       const card = await shotcraftApi.import((await action.importFile.text()).replace(/^\uFEFF/, ''));
       setSearch('');
       setSource('user');
       setSelected(card.id);
+      return { kind: 'import' as const, id: card.id };
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       await client.invalidateQueries({ queryKey: shotCardsKey });
-      void message.success('模板库已更新');
+      void message.success(result.kind === 'import' ? `已导入模板 ${result.id}，已切换至「用户导入」列表` : `已移除模板 ${result.id}`);
     },
   });
   const query = search.trim().toLocaleLowerCase();
@@ -140,7 +142,7 @@ export function ShotcraftWorkspace({ active }: { active: boolean }) {
           void client.resetQueries({ queryKey: shotFramesKey });
           void cards.refetch();
         }}>刷新目录</Button>
-        <Button icon={<DownloadOutlined aria-hidden="true" />} onClick={() => downloadJSON(example.id, example)}>下载导入示例</Button>
+        <Button icon={<DownloadOutlined aria-hidden="true" />} onClick={() => { downloadJSON(example.id, example); void message.success('已下载模板导入示例 JSON'); }}>下载导入示例</Button>
         <Button type="primary" icon={<UploadOutlined aria-hidden="true" />} loading={change.isPending} onClick={() => file.current?.click()}>导入模板</Button>
         <input ref={file} hidden type="file" accept=".json,application/json" onChange={event => {
           const chosen = event.currentTarget.files?.[0];
@@ -158,7 +160,7 @@ export function ShotcraftWorkspace({ active }: { active: boolean }) {
     </Space>
     {change.isError && <Alert type="error" showIcon message={errorText(change.error)} closable onClose={change.reset} />}
     {cards.isError && <Alert type="error" showIcon message={errorText(cards.error)} action={<Button onClick={() => void cards.refetch()}>重试</Button>} />}
-    {cards.isLoading ? <Spin /> : !cards.isError && !detail
+    {cards.isLoading ? <Skeleton active paragraph={{ rows: 5 }} /> : !cards.isError && !detail
       ? <Empty description={source === 'user' && !query ? '还没有导入模板' : '没有匹配的模板'} />
       : detail && <div className="shotcraft-browser">
         <ul className="shotcraft-list" aria-label="镜头卡">
@@ -169,7 +171,7 @@ export function ShotcraftWorkspace({ active }: { active: boolean }) {
           </li>)}
         </ul>
         <ShotDetails key={detail.id} card={detail} active={active} busy={change.isPending} onDelete={() => remove(detail)}
-          onDownload={() => void shotcraftApi.download(detail.id).then(data => downloadJSON(detail.id, data)).catch(error => message.error(errorText(error)))} />
+          onDownload={() => void shotcraftApi.download(detail.id).then(data => { downloadJSON(detail.id, data); void message.success(`已导出模板 ${detail.id}.json`); }).catch(error => message.error(errorText(error)))} />
       </div>}
   </section>;
 }

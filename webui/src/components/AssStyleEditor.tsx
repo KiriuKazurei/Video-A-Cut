@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Alert, Button, Checkbox, Flex, Input, InputNumber, Modal, Progress, Select, Slider, Space, Tag, Typography
+  Alert, Button, Checkbox, Flex, Input, InputNumber, Modal, Popconfirm, Progress, Select, Slider, Space, Tag, Typography
 } from 'antd';
+import { taskStatusLabel } from './governanceModel';
 import type { Asset } from '../types';
 import { deliveryVariantApi, previewApi, subtitleStyleApi } from '../api';
 import { createPreviewSource, previewFileURL, previewQueryKey, previewStyleLabel, type PreviewView } from '../previewContracts';
@@ -402,13 +403,13 @@ export function AssStyleEditor({
             <NumberField testId="ass-font-size" label="字号" min={12} max={120} step={1} value={asNumber(fieldValue('font_size'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('font_size') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('font_size', value)} />
             <label data-testid="ass-font-size-slider">字号滑块<Slider min={12} max={120} step={1} value={asNumber(fieldValue('font_size')) ?? 36}
               ariaLabelForHandle="字幕字号" disabled={scope === 'cues' && selected.length === 0} onChange={value => patchStyle('font_size', value)} /></label>
-            <label className="ass-checks"><Checkbox checked={fieldValue('bold') === true} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('bold') == null} onChange={(event) => patchStyle('bold', event.target.checked)}>粗体</Checkbox>
-              <Checkbox checked={fieldValue('italic') === true} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('italic') == null} onChange={(event) => patchStyle('italic', event.target.checked)}>斜体</Checkbox>
-              <Checkbox checked={fieldValue('underline') === true} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('underline') == null} onChange={(event) => patchStyle('underline', event.target.checked)}>下划线</Checkbox></label>
+            <label className="ass-checks"><Checkbox checked={fieldValue('bold') === true} disabled={scope === 'cues' && selected.length === 0} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('bold') == null} onChange={(event) => patchStyle('bold', event.target.checked)}>粗体</Checkbox>
+              <Checkbox checked={fieldValue('italic') === true} disabled={scope === 'cues' && selected.length === 0} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('italic') == null} onChange={(event) => patchStyle('italic', event.target.checked)}>斜体</Checkbox>
+              <Checkbox checked={fieldValue('underline') === true} disabled={scope === 'cues' && selected.length === 0} indeterminate={scope === 'cues' && selected.length > 0 && fieldValue('underline') == null} onChange={(event) => patchStyle('underline', event.target.checked)}>下划线</Checkbox></label>
             <NumberField testId="ass-outline" label="描边" min={0} max={10} step={0.01} value={asNumber(fieldValue('outline'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('outline') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('outline', value)} />
             <NumberField testId="ass-shadow" label="阴影" min={0} max={10} step={0.01} value={asNumber(fieldValue('shadow'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('shadow') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('shadow', value)} />
-            <ColorField testId="ass-primary-color" label="填充色" value={asText(fieldValue('primary_color'))} onChange={(value) => patchStyle('primary_color', value)} />
-            <ColorField testId="ass-outline-color" label="描边色" value={asText(fieldValue('outline_color'))} onChange={(value) => patchStyle('outline_color', value)} />
+            <ColorField testId="ass-primary-color" label="填充色" value={asText(fieldValue('primary_color'))} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('primary_color', value)} />
+            <ColorField testId="ass-outline-color" label="描边色" value={asText(fieldValue('outline_color'))} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('outline_color', value)} />
             <NumberField testId="ass-margin-l" label="左边距" min={0} max={playX - 1} step={1} value={asNumber(fieldValue('margin_l'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('margin_l') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('margin_l', value)} />
             <NumberField testId="ass-margin-r" label="右边距" min={0} max={playX - 1} step={1} value={asNumber(fieldValue('margin_r'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('margin_r') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('margin_r', value)} />
             <NumberField testId="ass-margin-v" label="垂直边距" min={0} max={719} step={1} value={asNumber(fieldValue('margin_v'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('margin_v') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('margin_v', value)} />
@@ -416,8 +417,12 @@ export function AssStyleEditor({
             <NumberField testId="ass-fade-out" label="渐出毫秒" min={0} step={1} value={asNumber(fieldValue('fade_out_ms'))} mixed={scope === 'cues' && selected.length > 0 && fieldValue('fade_out_ms') == null} disabled={scope === 'cues' && selected.length === 0} onChange={(value) => patchStyle('fade_out_ms', value)} />
           </div>
           <div className="ass-align-grid" data-testid="ass-align-grid">
-            {[7, 8, 9, 4, 5, 6, 1, 2, 3].map(alignment => <Button key={alignment} data-testid={`ass-align-${alignment}`} type={fieldValue('alignment') === alignment ? 'primary' : 'default'}
-              disabled={scope === 'cues' && selected.length === 0} onClick={() => patchStyle('alignment', alignment)}>{alignment}</Button>)}
+            {([
+              [7, '左上'], [8, '中上'], [9, '右上'],
+              [4, '左中'], [5, '居中'], [6, '右中'],
+              [1, '左下'], [2, '中下'], [3, '右下']
+            ] as const).map(([alignment, posLabel]) => <Button key={alignment} data-testid={`ass-align-${alignment}`} title={`ASS 对齐 ${alignment}（${posLabel}）`} aria-label={`${posLabel}（ASS ${alignment}）`} type={fieldValue('alignment') === alignment ? 'primary' : 'default'}
+              disabled={scope === 'cues' && selected.length === 0} onClick={() => patchStyle('alignment', alignment)}>{posLabel}</Button>)}
           </div>
           <Typography.Text type="secondary">九宫格和边距使用脚本坐标（高 720，宽 {playX}）。全局修改只写继承样式；已覆盖的字段保持原样。时间只改当前这一条。</Typography.Text>
           {scope === 'cues' && overriddenFields.length > 0 && <Space wrap aria-label="选中字幕的覆盖字段">
@@ -437,7 +442,9 @@ export function AssStyleEditor({
             <Button data-testid="ass-restore" disabled={selected.length === 0 || running} onClick={() => edit(restoreInheritance(document, selected))}>恢复继承</Button>
             <Button data-testid="ass-apply-all" disabled={running} onClick={() => edit(applyStyleToAll(document, document.style))}>应用全局样式到全部字幕</Button>
             <Button data-testid="ass-save" type="primary" disabled={running || errors.length > 0 || !!asset?.locked} loading={chain.phase === 'saving'} onClick={() => { void saveOnly(); }}>保存草稿</Button>
-            <Button data-testid="ass-reload-server" disabled={!dirty && !versionConflict} onClick={reloadServer}>放弃未保存并重新载入</Button>
+            <Popconfirm title="放弃未保存的样式修改并重新载入服务端版本？" okText="放弃并重载" cancelText="取消" disabled={!dirty && !versionConflict} onConfirm={reloadServer}>
+              <Button data-testid="ass-reload-server" disabled={!dirty && !versionConflict}>放弃未保存并重新载入</Button>
+            </Popconfirm>
           </Space>
           {dirty && <Tag color="gold">有未保存修改</Tag>}
           {dirty && (assView || mp4View) && <Alert data-testid="ass-old-style" type="warning" message="下方产物是旧样式版本；保存并重新生成后才会应用当前修改。" />}
@@ -517,11 +524,11 @@ function NumberField({ testId, label, value, onChange, mixed, disabled, min, max
     disabled={disabled} min={min} max={max} step={step} onChange={(next) => { if (typeof next === 'number') onChange(next); }} /></label>;
 }
 
-function ColorField({ testId, label, value, onChange }: { testId: string; label: string; value?: string; onChange: (value: string) => void }) {
+function ColorField({ testId, label, value, disabled, onChange }: { testId: string; label: string; value?: string; disabled?: boolean; onChange: (value: string) => void }) {
   const hex = value && /^#[0-9a-f]{6}$/i.test(value) ? value : '#000000';
   return <label>{label}<Space.Compact>
-    <input aria-label={`${label}取色器`} data-testid={testId} type="color" value={hex} onChange={(event) => onChange(event.target.value)} />
-    <Input aria-label={`${label} HEX`} data-testid={`${testId}-hex`} value={value ?? ''} placeholder="#RRGGBB" maxLength={7}
+    <input aria-label={`${label}取色器`} data-testid={testId} type="color" value={hex} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
+    <Input aria-label={`${label} HEX`} data-testid={`${testId}-hex`} value={value ?? ''} disabled={disabled} placeholder="#RRGGBB" maxLength={7}
       status={value && !/^#[0-9a-f]{6}$/i.test(value) ? 'error' : undefined} onChange={event => onChange(event.target.value.toUpperCase())} />
   </Space.Compact></label>;
 }
@@ -559,7 +566,7 @@ function JobBar({ kind, view, running, onStart, onRetry, onCancel, cancelVisible
       <Button data-testid={kind === 'ASS' ? 'ass-retry' : 'mp4-retry'} disabled={disabled} onClick={onRetry}>重试</Button>
       {cancelVisible && <Button danger data-testid={kind === 'ASS' ? 'ass-cancel' : 'mp4-cancel'} onClick={onCancel}>取消</Button>}
       {status && <Tag>{previewStyleLabel(view ?? {})}</Tag>}
-      {status && <Tag>{status}</Tag>}
+      {status && <Tag>{taskStatusLabel(status)}</Tag>}
       {downloads}
     </Space>
     {view?.message && <Typography.Text type={status === 'failed' ? 'danger' : 'secondary'}>{view.message}</Typography.Text>}

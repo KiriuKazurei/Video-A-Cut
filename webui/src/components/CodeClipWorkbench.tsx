@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {Alert,Button,Card,Input,Select,Space,Typography} from 'antd';
+import {Alert,Button,Card,Input,Select,Space,Tooltip,Typography} from 'antd';
 import {api} from '../api';
 import {skillApi} from '../skillApi';
 import {timelineApi} from '../timelineApi';
@@ -99,13 +99,14 @@ export function CodeClipWorkbench({active,navigate}:{active:boolean;navigate:(ro
   if(builtin&&!existing)void skillApi.execute(run.id,run.version).then(async()=>{if(current.current===owner){await p.refresh();await client.invalidateQueries({queryKey:['timeline']});await runs.refetch();}}).catch(error=>{if(current.current===owner)setFailure(errorText(error));});
  };
  const perform=(fn:()=>Promise<void>)=>{setBusy(true);setFailure('');void fn().catch(error=>setFailure(errorText(error))).finally(()=>setBusy(false));};
+ const hasPendingRegenerate=dirty||selected.some(({clip})=>clip.code?.description!==clip.code?.generated_description);
  const regenerate=async()=>{await save();const view=await timelineApi.get(e.projectId,e.sequenceId);const targets=selectedCodeClips(view.sequence,e.selected).map(x=>x.clip).filter(c=>c.code?.description!==c.code?.generated_description);await launch(targets,'regenerate');};
  return <div className="code-clip-workbench">
   <Space direction="vertical" size={12} className="code-workbench-content">
    <Typography.Title level={4}>代码条脚本</Typography.Title>
    <Typography.Text type="secondary">参数与字幕保存后直接应用；画面描述修改后点击重新生成。时间可写“条内1s”或“序列00:00:10:00”；省略时间表示本条起点。Ctrl+Space 打开补全，↑↓选择，Tab或Enter接受。</Typography.Text>
    {failure&&<Alert type="error" message={failure} closable onClose={()=>setFailure('')}/>}
-   <Space wrap><Select aria-label="代码条Agent执行方式" value={execution} onChange={setExecution} options={[{value:'external',label:'外部 MCP Agent'},{value:'builtin',label:'内置 Agent（兼容）'}]}/><Button loading={busy} disabled={!dirty||e.pending} onClick={()=>perform(save)}>保存脚本与参数</Button><Button type="primary" loading={busy} disabled={!selected.length||e.pending} onClick={()=>perform(regenerate)}>重新生成画面</Button></Space>
+   <Space wrap><Select aria-label="代码条Agent执行方式" value={execution} onChange={setExecution} options={[{value:'external',label:'外部 MCP Agent'},{value:'builtin',label:'内置 Agent（兼容）'}]}/><Button loading={busy} disabled={!dirty||e.pending} onClick={()=>perform(save)}>保存脚本与参数</Button><Tooltip title={!hasPendingRegenerate?'修改画面描述后再重新生成':undefined}><span><Button type="primary" loading={busy} disabled={!selected.length||!hasPendingRegenerate||e.pending} onClick={()=>perform(regenerate)}>重新生成画面</Button></span></Tooltip></Space>
    {selected.map(({clip,track},i)=>{
     const value=drafts[clip.id]?.text??codeDescription(clip,sequence!.fps),run=runs.data?.find(r=>r.id===clip.code?.run_id),working=run&&['queued','running'].includes(run.state);
     return <Card key={clip.id} size="small" className="code-script-card" style={{borderColor:colors[clip.id]}} title={`${i+1} · ${clip.name}`} extra={<Button size="small" onClick={()=>e.setHead(clip.at)}>定位</Button>}>
@@ -113,12 +114,12 @@ export function CodeClipWorkbench({active,navigate}:{active:boolean;navigate:(ro
      {clip.code?.description_error&&<Alert type="warning" message={clip.code.description_error}/>}
      <CodeScriptField label={`代码条脚本 ${i+1} ${clip.name}`} value={value} disabled={track.locked||busy} clip={clip} rate={sequence!.fps} onSeek={e.setHead} onChange={text=>{setDrafts(old=>({...old,[clip.id]:{...(old[clip.id]??{base:codeDescription(clip,sequence!.fps),revision:clip.code?.revision??0,at:clip.at}),text}}));}}/>
      <Space wrap>{(['音量','移动','旋转','缩放','透明度','字幕'] as const).map(kind=><Button key={kind} size="small" disabled={track.locked||busy} onClick={()=>{const time=frameLabel(Math.max(clip.at,Math.min(e.head,clip.at+clip.duration-1)),sequence!.fps),block=directiveTemplate(kind).replace('时间:条内0f',`时间:${time}`);setDrafts(old=>({...old,[clip.id]:{...(old[clip.id]??{base:value,revision:clip.code?.revision??0,at:clip.at}),text:value+'\n'+block}}));}}>插入{kind}指令</Button>)}</Space>
-     <Typography.Paragraph type="secondary" role="status">{drafts[clip.id]&&drafts[clip.id].text!==drafts[clip.id].base?'草稿待保存；无效指令不会改变当前画面':clip.code?.description!==clip.code?.generated_description?'描述已保存，待重新生成画面':'参数与字幕已应用'}</Typography.Paragraph>
+     <Typography.Paragraph type="secondary" role="status">{autoSaving?'正在自动保存…':drafts[clip.id]&&drafts[clip.id].text!==drafts[clip.id].base?'草稿待保存；无效指令不会改变当前画面':clip.code?.description!==clip.code?.generated_description?'描述已保存，待重新生成画面':'参数与字幕已应用'}</Typography.Paragraph>
      {run&&<Typography.Paragraph role="status">{working?(run.execution_mode==='external_mcp'?'等待外部Agent处理':'Agent处理中'):run.state==='succeeded'?(clip.code?.description===clip.code?.generated_description?'已应用':'本条未应用，草稿保留'):run.state==='cancelled'?'任务已取消':'生成未完成，可重试'}{run.reason?` · ${run.reason}`:''}</Typography.Paragraph>}
      <Space wrap>{!working&&run?.code_candidates?.[clip.id]&&<Button size="small" disabled={track.locked} onClick={()=>perform(async()=>{const operation=run.code_candidates![clip.id];if(operation.type!=='code.replace'||operation.clip_ids?.[0]!==clip.id)throw Error('保留结果与目标不匹配');await e.command([operation],'应用保留的代码画面');})}>应用保留结果</Button>}{working&&<Button size="small" onClick={()=>perform(async()=>{const latest=await skillApi.run(run.id);await skillApi.action(run.id,'cancel',latest.version);await runs.refetch();})}>停止生成</Button>}{!clip.code?.description&&!working&&<Button size="small" onClick={()=>perform(async()=>launch([clip],'describe'))}>重试补齐描述</Button>}</Space>
     </Card>;
    })}
-   {!!selected.length&&<ScriptAgentHandoff active={active} navigate={navigate} task={task(selected.map(x=>x.clip),'regenerate')} prepareTask={async()=>{await save();let view=await timelineApi.get(e.projectId,e.sequenceId);const chosen=selectedCodeClips(view.sequence,e.selected).map(x=>x.clip),changed=chosen.filter(c=>c.code?.description!==c.code?.generated_description),pending=chosen.filter(c=>!c.code?.description),action=changed.length?'regenerate':'describe',targets=changed.length?changed:pending;if(!targets.length)throw Error('所选代码条描述未改变，无需重新生成');await launch(targets,action,true);view=await timelineApi.get(e.projectId,e.sequenceId);return task(view.sequence.tracks.flatMap(t=>t.clips).filter(c=>targets.some(t=>t.id===c.id)),action);}}/>}
+   {!!selected.length&&<ScriptAgentHandoff active={active} navigate={navigate} hint="复制前将保存脚本，并为改动的代码条创建待领取的外部 Agent 任务。" task={task(selected.map(x=>x.clip),'regenerate')} prepareTask={async()=>{await save();let view=await timelineApi.get(e.projectId,e.sequenceId);const chosen=selectedCodeClips(view.sequence,e.selected).map(x=>x.clip),changed=chosen.filter(c=>c.code?.description!==c.code?.generated_description),pending=chosen.filter(c=>!c.code?.description),action=changed.length?'regenerate':'describe',targets=changed.length?changed:pending;if(!targets.length)throw Error('所选代码条描述未改变，无需重新生成');await launch(targets,action,true);view=await timelineApi.get(e.projectId,e.sequenceId);return task(view.sequence.tracks.flatMap(t=>t.clips).filter(c=>targets.some(t=>t.id===c.id)),action);}}/>}
   </Space>
  </div>;
 }

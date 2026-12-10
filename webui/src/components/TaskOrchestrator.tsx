@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Descriptions, Empty, Flex, Progress, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Descriptions, Empty, Flex, Progress, Skeleton, Tag, Typography } from 'antd';
 import { api, ApiError } from '../api';
 import type { Task } from '../types';
 import { isTaskActiveStatus, isTaskTerminalStatus, taskProgressPercent } from '../types';
@@ -20,6 +20,10 @@ export interface TaskOrchestratorProps {
   isError?: boolean;
   /** 父组件传入的错误对象；未传 `task` 时忽略。 */
   error?: unknown;
+  /** 失败或已取消任务的按同参数重试回调。 */
+  onRetry?: (task: Task) => void;
+  /** 重试派发进行中。 */
+  retrying?: boolean;
 }
 
 function failMessage(error: unknown): string {
@@ -54,7 +58,9 @@ export function TaskOrchestrator({
   task,
   isPending = false,
   isError = false,
-  error
+  error,
+  onRetry,
+  retrying = false
 }: TaskOrchestratorProps) {
   const queryClient = useQueryClient();
   // 动画用的已展示进度：真实进度由 query 驱动，这里向目标值平滑追赶，
@@ -122,7 +128,7 @@ export function TaskOrchestrator({
       extra={<Tag color={failed ? 'error' : terminal ? 'success' : active ? 'processing' : 'default'}>{status || '读取中'}</Tag>}>
       <Flex vertical gap={12}>
         <Flex justify="space-between" gap={8} wrap><Typography.Text strong code>{taskId}</Typography.Text><Typography.Text type="secondary">{resolved?.type ?? '—'}</Typography.Text></Flex>
-        {loading && <Typography.Text type="secondary">正在读取任务状态…</Typography.Text>}
+        {loading && <Skeleton active paragraph={{ rows: 3 }} />}
         {!loading && failedLoad && <Alert type="error" showIcon role="alert" message={`状态读取失败：${failMessage(loadError)}`}
           action={<Button size="small" onClick={refresh}>重试读取</Button>} />}
         {!loading && !failedLoad && <>
@@ -142,6 +148,9 @@ export function TaskOrchestrator({
           ]} />
           <Flex gap={12} align="center" wrap aria-live="polite">
             <Typography.Text type="secondary" style={{ flex: '1 1 260px' }}>进度由服务端更新：租约到期会自动重排；失败原因见上方消息与运行日志。</Typography.Text>
+            {(status === 'failed' || status === 'cancelled') && resolved && onRetry && (
+              <Button type="primary" loading={retrying} onClick={() => onRetry(resolved)}>按同参数重新派发</Button>
+            )}
             <Button onClick={refresh}>刷新任务状态</Button>
           </Flex>
         </>}

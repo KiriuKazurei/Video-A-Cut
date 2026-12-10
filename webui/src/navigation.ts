@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isDrawEngine, isDrawFocus, type DrawEngine, type DrawFocus } from './drawContracts.ts';
 
 /**
@@ -216,15 +216,22 @@ function clearDrawLink(state: RouteState) {
 /** 路由 Hook：返回当前路由状态和导航函数 */
 export function useWorkspaceRoute() {
   const [route, setRoute] = useState<RouteState>(parseHash);
+  const routeRef = useRef(route);
+  routeRef.current = route;
 
   useEffect(() => {
-    const sync = () => setRoute(parseHash());
+    const sync = () => {
+      const next = parseHash();
+      routeRef.current = next;
+      setRoute(next);
+    };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
   }, []);
 
   const navigate = useCallback((state: Partial<RouteState>) => {
-    const next: RouteState = { ...route, ...state };
+    const current = routeRef.current;
+    const next: RouteState = { ...current, ...state };
     if (next.workspace === 'script') { next.workspace = 'editing'; next.editingSection = 'content'; }
     if (state.scriptId === '') {
       delete next.scriptId; delete next.scriptVersion; delete next.scriptSegment;
@@ -235,7 +242,7 @@ export function useWorkspaceRoute() {
     const bareDrawTab = state.workspace === 'draw'
       && state.drawProject === undefined && state.drawRun === undefined && state.drawSlot === undefined
       && state.drawEngine === undefined && state.drawFocus === undefined
-      && route.workspace !== 'draw';
+      && current.workspace !== 'draw';
     if (next.workspace !== 'draw' || bareDrawTab) clearDrawLink(next);
     else {
       if (next.drawProject === '') delete next.drawProject;
@@ -244,12 +251,13 @@ export function useWorkspaceRoute() {
       if (!next.drawEngine) delete next.drawEngine;
       if (!next.drawFocus) delete next.drawFocus;
     }
+    routeRef.current = next;
     const hash = buildHash(next);
     if (window.location.hash !== `#${hash}`) {
       window.location.hash = hash;
     }
     setRoute(next);
-  }, [route]);
+  }, []);
 
   return { route, navigate };
 }

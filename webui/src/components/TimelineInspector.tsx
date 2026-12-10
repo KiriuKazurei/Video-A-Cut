@@ -30,7 +30,9 @@ function ClipProperties({clip,trackId}:{clip:TimelineClip;trackId:string}) {
  const fx=(key:keyof ClipEffects,value:number|undefined)=>setEffects(old=>({...old,[key]:value}));
  const run=(...args:Parameters<typeof e.command>)=>void e.command(...args).catch(()=>{});
  const ids=e.selected.length?e.selected:[clip.id];
+ const multi=ids.length>1;
  return <>
+  {multi&&<Tag style={{marginBottom:8,whiteSpace:'normal'}}>已选 {ids.length} 个片段：位置、时长、速度与效果将批量应用；改名与颜色仅作用于当前主选</Tag>}
   <Descriptions size="small" column={1} items={[{key:'source',label:'来源',children:clip.origin.actor.startsWith('agent')?<Tag color="purple">Agent · {clip.origin.run_id ?? '结构化编辑'}</Tag>:'人工'},{key:'stream',label:'源流索引',children:clip.stream_index},{key:'source-range',label:'源范围',children:`${timeSeconds(clip.source_in).toFixed(6)}–${timeSeconds(clip.source_out).toFixed(6)} 秒`},{key:'time',label:'序列位置',children:frameLabel(clip.at,s.fps)}]}/>
   <div className="timeline-property-grid">
    <label>片段名称<Input aria-label="片段名称" value={name} onChange={event=>setName(event.target.value)} onBlur={()=>{if(name!==clip.name)run([{type:'clip.update',clip_ids:[clip.id],name,unlinked:true}],'片段改名');}}/></label>

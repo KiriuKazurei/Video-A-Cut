@@ -20,6 +20,7 @@
   --vac-text: #E6E6E6;
   --vac-text-2: #9A9A9A;
   --vac-accent: #5492FF;
+  --vac-focus-outline: 2px solid var(--vac-accent);
   --vac-hairline: #3A3A3A;
   --vac-clip-video: #3E6FB0;
   --vac-clip-indigo: #4556A3;
@@ -69,8 +70,9 @@ body { background: var(--vac-bg); }
 
 /* ---------- 外壳 ---------- */
 .app-shell { position: relative; height: 100vh; display: flex; flex-direction: column; overflow: hidden; isolation: isolate; }
-.skip-link { position: absolute; left: 12px; top: -48px; z-index: 1000; padding: 8px 12px; border-radius: var(--vac-radius); background: var(--vac-accent); color: var(--vac-on-media); }
+.skip-link { position: absolute; left: 12px; top: -48px; z-index: 1000; padding: 8px 12px; border-radius: var(--vac-radius); background: var(--vac-accent); color: var(--vac-bg); font-weight: 600; }
 .skip-link:focus { top: 8px; }
+#main:focus { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .app-header,
@@ -340,7 +342,7 @@ button.timeline-clip:focus-visible { outline: 2px solid var(--vac-on-media); out
 
 /* md 及以下（<960px）：移动端布局，侧栏收起，顶部增加抽屉按钮 */
 @media (max-width: 959px) {
-  .app-shell { height: auto; min-height: 100vh; overflow: visible; }
+  .app-shell, .desktop-runtime-content .app-shell { height: auto; min-height: 100vh; overflow: visible; }
   .app-header { flex-wrap: wrap; padding: 8px 12px !important; row-gap: 4px; }
   .app-header-right { margin-left: auto; flex-shrink: 0; }
 .app-settings-btn { flex-shrink: 0; }
@@ -445,17 +447,17 @@ button.timeline-clip:focus-visible { outline: 2px solid var(--vac-on-media); out
 .pipeline-step-item.is-current { color: var(--vac-text); font-weight: 500; }
 .pipeline-step-item.is-current::after { transform: scaleX(1); }
 .pipeline-step-item.is-done { color: var(--vac-text); }
-.pipeline-step-item.is-blocked, .pipeline-step-item.is-unknown { color: color-mix(in srgb, var(--vac-text-2) 70%, transparent); }
+.pipeline-step-item.is-blocked, .pipeline-step-item.is-unknown { color: var(--vac-text-2); }
 .pipeline-step-item.is-error { color: var(--vac-danger-soft); }
 .pipeline-step-item.is-current.is-blocked, .pipeline-step-item.is-current.is-unknown { color: var(--vac-text); }
 .stage-glyph { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 2px; font-size: 9px; border: 1px solid color-mix(in srgb, var(--vac-text) 28%, transparent); color: transparent; flex: none; transition: background-color var(--vac-dur) var(--vac-ease), border-color var(--vac-dur) var(--vac-ease), color var(--vac-dur) var(--vac-ease); }
 .stage-glyph.is-done { background: color-mix(in srgb, var(--vac-success-text) 18%, transparent); border-color: var(--vac-success-text); color: var(--vac-success-text); }
 .stage-glyph.is-active { border-color: var(--vac-warning-text); color: var(--vac-warning-text); }
 .stage-glyph.is-error { background: color-mix(in srgb, var(--vac-danger-text) 16%, transparent); border-color: var(--vac-danger-text); color: var(--vac-danger-soft); }
-.stage-glyph.is-blocked { border-style: dashed; color: color-mix(in srgb, var(--vac-text-2) 70%, transparent); }
+.stage-glyph.is-blocked { border-style: dashed; color: var(--vac-text-2); }
 .stage-glyph.is-unknown { border-style: dotted; }
 .stage-next-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--vac-accent); box-shadow: none; }
-.pipeline-step-arrow { color: color-mix(in srgb, var(--vac-text-2) 45%, transparent); font-size: 10px; padding: 0 1px; }
+.pipeline-step-arrow { color: var(--vac-text-2); font-size: 10px; padding: 0 1px; }
 
 /* ---------- Phase D: MP4 预览面板与 375px 窄屏适配 ---------- */
 .preview-panel {
@@ -684,7 +686,7 @@ button.timeline-clip:focus-visible { outline: 2px solid var(--vac-on-media); out
 .context-crumbs a:focus-visible { outline: 2px solid var(--vac-accent); outline-offset: 1px; }
 .context-crumbs li.is-current { color: var(--vac-text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .context-crumbs .crumb-asset { overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-.crumb-sep { margin: 0 8px; color: color-mix(in srgb, var(--vac-text-2) 55%, transparent); }
+.crumb-sep { margin: 0 8px; color: var(--vac-text-2); }
 .context-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .next-step-prefix { font-size: var(--vac-font-sm); color: var(--vac-text-2); }
 .next-step-wrap { display: inline-flex; border-radius: var(--vac-radius); }
@@ -1049,13 +1051,10 @@ body code, body .ant-typography code { font-size: 12px; }
 .script-workspace-docked .script-compose-layout { grid-template-columns: minmax(0, 1fr); }
 .script-workspace-docked .script-code-field textarea { min-height: 260px; }
 .script-editor-sider .sider-resizer { z-index: 10; }
-.script-editor-sider .sider-resizer:focus-visible { outline: 2px solid var(--vac-accent); }
-
-@media (max-width: 959px) {
- .script-editor-sider { position: fixed !important; inset-block: 90px 24px; right: 0; z-index: 20; max-width: calc(100vw - 36px) !important; }
-}
+.sider-resizer:focus-visible { outline: 2px solid var(--vac-accent); }
 
 /* 水平页边由 .stage-main 的 --vac-page-x 提供，这里只补上下 --vac-page-y，避免 28px 加两次。 */
+.tts-waveform rect.is-played { fill: var(--vac-accent); }
 .shotcraft-library { padding: var(--vac-page-y) 0; display: grid; align-content: start; gap: var(--vac-section-gap); }
 .shotcraft-library h3.ant-typography { margin: 0; font-size: 24px; }
 .shotcraft-browser { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; }

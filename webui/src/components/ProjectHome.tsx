@@ -6,8 +6,9 @@ export function ProjectHome({ onOpenTemplates }: { onOpenTemplates: () => void }
   const project = useProjectWorkspace();
   const target = project.openingPath ?? project.pendingPath;
   const name = project.recent?.find(item => item.path === target)?.name ?? target?.split(/[\\/]/).at(-1);
-  return <main id="main" className="project-home">
-    <div className="project-home-heading"><Typography.Title level={2}>Video Auto Cut</Typography.Title><Typography.Paragraph type="secondary">打开一个工程，开始创作。</Typography.Paragraph></div>
+  return <main id="main" tabIndex={-1} className="project-home">
+    <div className="project-home-heading"><Typography.Title level={1} style={{ fontSize: 28 }}>Video Auto Cut</Typography.Title><Typography.Paragraph type="secondary">打开一个工程，开始创作。</Typography.Paragraph></div>
+    {!project.ready && !target && <Alert type="info" showIcon role="status" message="后台服务启动中，就绪后即可新建项目或浏览模板库。" />}
     {target && <Alert type="info" showIcon role="status"
       message={project.openingPath ? `正在打开 ${name}` : `后台就绪后将打开 ${name}`}
       action={!project.openingPath && <Button size="small" onClick={project.cancelOpen}>取消</Button>} />}
@@ -18,6 +19,6 @@ export function ProjectHome({ onOpenTemplates }: { onOpenTemplates: () => void }
       rowKey="path"
       loading={project.recent === undefined && !project.recentError && !project.error}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={project.recentError ? '暂时无法读取最近项目，可手动选择工程文件' : '还没有最近打开的工程'} /> }}
-      renderItem={item => <List.Item actions={[<Button key="open" aria-pressed={target === item.path} loading={project.openingPath === item.path} disabled={project.busy} onClick={() => void project.open(item.path).catch(() => {})}>打开</Button>]}><List.Item.Meta title={<Space><FolderOpenOutlined /><Typography.Text>{item.name}</Typography.Text></Space>} description={<Typography.Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{item.path}</Typography.Text>} /></List.Item>} /></Card>
+      renderItem={item => <List.Item actions={[<Button key="open" loading={project.openingPath === item.path} disabled={project.busy} onClick={() => void project.open(item.path).catch(() => {})}>打开</Button>]}><List.Item.Meta title={<Space><FolderOpenOutlined /><Typography.Text>{item.name}</Typography.Text></Space>} description={<Typography.Text type="secondary" style={{ overflowWrap: 'anywhere' }}>{item.path}</Typography.Text>} /></List.Item>} /></Card>
   </main>;
 }

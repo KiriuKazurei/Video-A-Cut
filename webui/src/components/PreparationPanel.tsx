@@ -20,13 +20,15 @@ export function PreparationPanel({
   assetId,
   onStarted,
   activeSection = 'all',
-  onNavigate
+  onNavigate,
+  onDirtyChange
 }: {
   assetId: string;
   onStarted?: (run: WorkflowRun) => void;
   activeSection?: 'profiles' | 'providers' | 'preparation' | 'all' | 'quickstart';
   /** 跳到修复页（资源治理 / 服务商 / 预设保存等），由设置工作区注入。 */
   onNavigate?: (partial: Partial<RouteState>) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const client=useQueryClient();
   const {token}=theme.useToken();
@@ -43,6 +45,8 @@ export function PreparationPanel({
     if(voice)setDraft(current=>current.revision===0&&!current.tts_voice&&!current.tts_template?{...current,tts_voice:voice}:current);
   },[voices.data]);
   const unsaved=notice.startsWith('有未保存')||notice==='新预设尚未保存';
+  useEffect(()=>{onDirtyChange?.(unsaved);},[unsaved,onDirtyChange]);
+  useEffect(()=>()=>{onDirtyChange?.(false);},[onDirtyChange]);
   const autoCheck=Boolean(assetId)&&draft.revision>0&&!unsaved;
   const report=useQuery({
     queryKey:['prepared',assetId,draft.profile_id,draft.revision],
@@ -160,7 +164,7 @@ export function PreparationPanel({
   const profilePicker = quick ? quickPicker : (
     <Flex gap={8} align="flex-end" wrap className="profile-picker">
       <Form.Item label="已保存预设" layout="vertical" style={{marginBottom:0,flex:'1 1 240px',minWidth:0}}>
-        <ValueSelect<string> className="select-saved-profile" aria-label="已保存预设" value={selected} onChange={v=>{setSelected(v);setVersion(0)}}
+        <ValueSelect<string> className="select-saved-profile" aria-label="已保存预设" value={selected} loading={loading} onChange={v=>{setSelected(v);setVersion(0);if(v&&!unsaved)void loadDraft(v,0);}}
           options={[{value:'',label:'选择预设'},...(profiles.data??[]).map(p=>({value:p.profile_id,label:`${p.name} · v${p.revision}`}))]}/>
       </Form.Item>
       <Form.Item label="历史版本 · 0 为最新" layout="vertical" style={{marginBottom:0,width:150}}>
@@ -172,6 +176,7 @@ export function PreparationPanel({
       <Popconfirm title="新建会替换未保存的预设草稿。" okText="替换草稿" cancelText="保留草稿" disabled={!unsaved} onConfirm={createProfile}>
         <Button disabled={busy} onClick={()=>{if(!unsaved)createProfile()}}>新建预设</Button>
       </Popconfirm>
+      {unsaved&&selected&&selected!==draft.profile_id&&<Typography.Text type="warning" style={{flexBasis:'100%'}}>当前表单仍显示未保存草稿「{draft.name}」；点击「加载版本」以载入所选预设。</Typography.Text>}
     </Flex>
   );
 

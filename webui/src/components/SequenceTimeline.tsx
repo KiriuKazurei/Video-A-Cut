@@ -3,7 +3,7 @@ import {clipBarFill} from '../clipColor';
 import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Dropdown, Flex, Select, Slider, Space, Tooltip, Typography, type MenuProps } from 'antd';
-import { LockOutlined, UnlockOutlined, SoundOutlined, EyeInvisibleOutlined, ScissorOutlined, UndoOutlined, RedoOutlined, PlusOutlined, PushpinOutlined, MoreOutlined, SelectOutlined, ColumnWidthOutlined, VerticalAlignMiddleOutlined, CompressOutlined, ExpandOutlined, AimOutlined, FormOutlined, LinkOutlined, DisconnectOutlined } from '@ant-design/icons';
+import { LockOutlined, UnlockOutlined, SoundOutlined, AudioMutedOutlined, EyeOutlined, EyeInvisibleOutlined, ScissorOutlined, UndoOutlined, RedoOutlined, PlusOutlined, PushpinOutlined, MoreOutlined, SelectOutlined, ColumnWidthOutlined, VerticalAlignMiddleOutlined, CompressOutlined, ExpandOutlined, AimOutlined, FormOutlined, LinkOutlined, DisconnectOutlined } from '@ant-design/icons';
 import { useSequenceEditor } from '../sequenceEditor';
 import { useProjectWorkspace } from '../projectWorkspace';
 import { timelineApi } from '../timelineApi';
@@ -66,16 +66,18 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
   const version=draw?.mode==='follow'?drawingVersions.get(draw.composition_id):draw?.snapshot?.content_version;
   return <ClipThumbnails projectId={e.projectId} clip={clip} resource={resource} drawVersion={version}/>;
  };
- const scroller=useRef<HTMLDivElement>(null),drag=useRef<Drag|null>(null),boxStart=useRef<{x:number;y:number}|null>(null);
+ const scroller=useRef<HTMLDivElement>(null),drag=useRef<Drag|null>(null),boxStart=useRef<{x:number;y:number}|null>(null),centeredSeq=useRef('');
  const [ghost,setGhost]=useState<Drag|null>(null),[box,setBox]=useState<{x:number;y:number;w:number;h:number}|null>(null),[drop,setDrop]=useState<{track:string;at:number;duration:number;insert:boolean}|null>(null),[insert,setInsert]=useState(false),[notice,setNotice]=useState(''),[headSnap,setHeadSnap]=useState(false);
  const cancel=()=>{drag.current=null;setGhost(null);boxStart.current=null;setBox(null);setDrop(null);setHeadSnap(false);};
  useEffect(()=>{const key=(event:KeyboardEvent)=>{if(event.key==='Escape'&&(drag.current||boxStart.current)){event.preventDefault();cancel();setNotice('已取消拖动，时间线未修改');}};const endDrag=()=>setDrop(null);window.addEventListener('keydown',key,true);window.addEventListener('dragend',endDrag);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('dragend',endDrag);};},[]);
  useEffect(()=>cancel(),[e.sequenceId]);
  useEffect(()=>{
-  const node=scroller.current,video=s?.tracks.find(t=>t.kind==='code'&&t.id===e.selectedTrack)??s?.tracks.find(t=>t.kind==='video');if(!node||!video||!e.active)return;
-  const center=()=>{const row=node.querySelector<HTMLElement>(`[data-track-id="${video.id}"]`);if(row)node.scrollTop=Math.max(0,row.offsetTop+row.offsetHeight-(node.clientHeight+52)/2);};
-  const observer=new ResizeObserver(center);observer.observe(node);return()=>observer.disconnect();
- },[s?.id,e.active,s?.tracks.find(t=>t.kind==='code'&&t.id===e.selectedTrack)?.id]);
+  const node=scroller.current,video=s?.tracks.find(t=>t.kind==='code'&&t.id===e.selectedTrack)??s?.tracks.find(t=>t.kind==='video');
+  if(!node||!video||!e.active||!s?.id||centeredSeq.current===s.id)return;
+  const center=()=>{const row=node.querySelector<HTMLElement>(`[data-track-id="${video.id}"]`);if(row){node.scrollTop=Math.max(0,row.offsetTop+row.offsetHeight-(node.clientHeight+52)/2);centeredSeq.current=s.id;}};
+  const frame=requestAnimationFrame(center);
+  return()=>cancelAnimationFrame(frame);
+ },[s?.id,e.active]);
  if(!s)return null;
  const codeColors=codeClipColors(s);
  const rate=fpsValue(s.fps),px=e.zoom/rate,length=Math.max(rate*10,...s.tracks.flatMap(t=>t.clips.map(c=>c.at+c.duration)))+rate*5,width=Math.max(640,length*px);
@@ -93,6 +95,7 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
  };
 
  const selected=new Set(e.selected),selectedClips=s.tracks.flatMap(t=>t.clips).filter(c=>selected.has(c.id)),selectionLinked=selectedClips.some(c=>!!c.link_id),candidates=[e.head,...s.markers.map(m=>m.frame),...s.tracks.flatMap(t=>t.clips.filter(c=>!selected.has(c.id)).flatMap(c=>[c.at,c.at+c.duration]))];
+ const soloKinds=new Set(s.tracks.filter(t=>t.solo).map(t=>t.kind));
  const displayTracks=[...s.tracks.filter(t=>t.kind!=='audio').reverse(),...s.tracks.filter(t=>t.kind==='audio')];
  const snap=(frame:number,disabled=false)=>snapFrame(frame,candidates,px,e.snap&&!disabled);
  const scrubHead=(raw:number,alt=false)=>{const point=snap(raw,alt);setHeadSnap(e.snap&&!alt&&point!==Math.round(raw));e.setHead(point);};
@@ -189,9 +192,26 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
     <span>缩放</span><Slider min={10} max={300} value={e.zoom} onChange={e.setZoom} aria-label="时间线缩放"/>
    </span>
   </Flex>
-  <div className="timeline-scroll" ref={scroller} onPointerCancel={cancel} onDragLeave={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;setDrop(null);}}>
+  <div className="timeline-scroll" ref={scroller} onPointerCancel={cancel} onWheel={event=>{
+   const node=scroller.current;if(!node)return;
+   if(event.ctrlKey||event.metaKey){
+    event.preventDefault();
+    const factor=event.deltaY<0?1.15:1/1.15;
+    const nextZoom=Math.min(300,Math.max(10,Math.round(e.zoom*factor)));
+    if(nextZoom!==e.zoom){
+     const rect=node.getBoundingClientRect();
+     const pointerX=Math.max(0,event.clientX-rect.left-148);
+     const timeAtPointer=(node.scrollLeft+pointerX)/e.zoom;
+     e.setZoom(nextZoom);
+     requestAnimationFrame(()=>{node.scrollLeft=Math.max(0,timeAtPointer*nextZoom-pointerX);});
+    }
+   }else if(event.shiftKey&&event.deltaY!==0){
+    event.preventDefault();
+    node.scrollLeft+=event.deltaY;
+   }
+  }} onDragLeave={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;setDrop(null);}}>
    <div className="timeline-grid" style={{width:width+148}}>
-    <div className="timeline-ruler"><div className="track-heading"><TimecodeField label="播放头时间码" frame={e.head} rate={s.fps} onSeek={frame=>e.setHead(frame)}/></div><div className="timeline-scale" style={{width}} onPointerDown={event=>{if(event.button!==0)return;const scale=event.currentTarget;scale.closest<HTMLElement>('.sequence-timeline')?.focus({preventScroll:true});const read=(clientX:number,alt:boolean)=>scrubHead((clientX-scale.getBoundingClientRect().left)/px,alt);read(event.clientX,event.altKey);const move=(ev:WindowEventMap['pointermove'])=>{read(ev.clientX,ev.altKey);};const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);setTimeout(()=>setHeadSnap(false),180);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}}>
+    <div className="timeline-ruler"><div className="track-heading"><TimecodeField label="播放头时间码" frame={e.head} rate={s.fps} onSeek={frame=>e.setHead(frame)}/></div><div className="timeline-scale" style={{width}} onPointerDown={event=>{if(event.button!==0)return;const scale=event.currentTarget;scale.closest<HTMLElement>('.sequence-timeline')?.focus({preventScroll:true});const read=(clientX:number,alt:boolean)=>scrubHead((clientX-scale.getBoundingClientRect().left)/px,alt);read(event.clientX,event.altKey);const move=(ev:WindowEventMap['pointermove'])=>{const node=scroller.current;if(node){const bounds=node.getBoundingClientRect();if(ev.clientX>bounds.right-28)node.scrollLeft+=16;else if(ev.clientX<bounds.left+176)node.scrollLeft-=16;}read(ev.clientX,ev.altKey);};const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);setTimeout(()=>setHeadSnap(false),180);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}}>
      {Array.from({length:Math.ceil(length/rate/Math.max(1,Math.ceil(104/e.zoom)))}).map((_,i)=>{const second=i*Math.max(1,Math.ceil(104/e.zoom));return <span className="ruler-label" key={i} style={{left:second*e.zoom}}>{frameLabel(Math.round(second*rate),s.fps)}</span>;})}
      {inout&&<div className="timeline-inout-band" aria-hidden="true" style={{left:inout.start*px,width:(inout.end-inout.start)*px}}/>}
      {s.markers.map(m=><Dropdown key={m.id} trigger={['contextMenu']} menu={{items:markerMenu(m)}}><button className={`timeline-marker marker-${m.kind}`} aria-label={`标记 ${m.notes}`} title={`${m.notes}${m.locked?' · 固定时码':''} · 右键可在脚本中定位`} style={{left:m.frame*px}} onPointerDown={event=>event.stopPropagation()} onClick={()=>e.setHead(m.frame)}>{m.kind==='point'?'◆':m.kind==='in'?'［':'］'}<span>{m.notes}</span></button></Dropdown>)}
@@ -202,9 +222,10 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
       <div className="track-heading">
        <button className="track-name" onClick={()=>e.setSelectedTrack(track.id)} aria-pressed={e.selectedTrack===track.id} title={track.name}>{track.kind==='video'?'V':track.kind==='code'?'C':track.kind==='audio'?'A':'S'}{s.tracks.slice(0,trackIndex+1).filter(t=>t.kind===track.kind).length} · {track.name}{track.group_id?' · Agent':''}</button>
        <div className="track-head-controls" role="group" aria-label={`${track.name} 轨道控制`}>
-        <Tooltip title={track.locked?(track.lock_owner?.startsWith('agent:')?'Agent 正在渲染或插入，点击解锁':'解锁'):'锁定'}><Button size="small" type="text" className={track.locked?'is-on':''} aria-pressed={track.locked} aria-label={`${track.locked?'解锁':'锁定'} ${track.name}`} icon={track.locked?<LockOutlined/>:<UnlockOutlined/>} onClick={event=>{event.stopPropagation();toggle(track,'locked');}}/></Tooltip>
-        <Tooltip title="独奏"><Button size="small" type="text" className={track.solo?'is-on':''} aria-pressed={track.solo} aria-label={`独奏 ${track.name}`} onClick={event=>{event.stopPropagation();toggle(track,'solo');}}>S</Button></Tooltip>
-        {track.kind==='code'&&<Button size="small" type="text" aria-label={`静音 ${track.name}`} aria-pressed={track.muted} icon={<SoundOutlined/>} onClick={()=>toggle(track,'muted')}/>}<Tooltip title={track.kind==='audio'?(track.muted?'取消静音':'静音'):(track.hidden?'显示':'隐藏')}><Button size="small" type="text" className={(track.kind==='audio'?track.muted:track.hidden)?'is-on':''} aria-pressed={track.kind==='audio'?track.muted:track.hidden} aria-label={`${track.kind==='audio'?'静音':'隐藏'} ${track.name}`} icon={track.kind==='audio'?<SoundOutlined/>:<EyeInvisibleOutlined/>} onClick={event=>{event.stopPropagation();toggle(track,track.kind==='audio'?'muted':'hidden');}}/></Tooltip>
+        <Tooltip title={track.locked?(track.lock_owner?.startsWith('agent:')?'Agent 正在渲染或插入，点击解锁':'解锁'):'锁定'}><Button size="small" type="text" className={track.locked?'is-warn':''} aria-pressed={track.locked} aria-label={`${track.locked?'解锁':'锁定'} ${track.name}`} icon={track.locked?<LockOutlined/>:<UnlockOutlined/>} onClick={event=>{event.stopPropagation();toggle(track,'locked');}}/></Tooltip>
+        <Tooltip title={track.solo?'取消独奏':'独奏'}><Button size="small" type="text" className={track.solo?'is-on':''} aria-pressed={track.solo} aria-label={`独奏 ${track.name}`} onClick={event=>{event.stopPropagation();toggle(track,'solo');}}>S</Button></Tooltip>
+        {track.kind==='code'&&<Tooltip title={track.muted?'取消静音':'静音'}><Button size="small" type="text" className={track.muted?'is-warn':''} aria-label={`静音 ${track.name}`} aria-pressed={track.muted} icon={track.muted?<AudioMutedOutlined/>:<SoundOutlined/>} onClick={event=>{event.stopPropagation();toggle(track,'muted');}}/></Tooltip>}
+        <Tooltip title={track.kind==='audio'?(track.muted?'取消静音':'静音'):(track.hidden?'显示':'隐藏')}><Button size="small" type="text" className={(track.kind==='audio'?track.muted:track.hidden)?'is-warn':''} aria-pressed={track.kind==='audio'?track.muted:track.hidden} aria-label={`${track.kind==='audio'?'静音':'隐藏'} ${track.name}`} icon={track.kind==='audio'?(track.muted?<AudioMutedOutlined/>:<SoundOutlined/>):(track.hidden?<EyeInvisibleOutlined/>:<EyeOutlined/>)} onClick={event=>{event.stopPropagation();toggle(track,track.kind==='audio'?'muted':'hidden');}}/></Tooltip>
         <Tooltip title={track.locked?'轨道已锁定':!track.clips.some(c=>selected.has(c.id))?'先选中此轨道上的片段':selectionLinked?'分离音画。Alt 单击可单独选择':'链接所选音画（至少两条）。Alt 单击可单独选择'}><span><Button size="small" type="text" className={selectionLinked&&track.clips.some(c=>selected.has(c.id))?'is-on':''} aria-pressed={selectionLinked&&track.clips.some(c=>selected.has(c.id))} aria-label={`${selectionLinked?'分离音画':'链接音画'} ${track.name}`} icon={selectionLinked&&track.clips.some(c=>selected.has(c.id))?<DisconnectOutlined/>:<LinkOutlined/>} disabled={track.locked||e.pending||!track.clips.some(c=>selected.has(c.id))||(!selectionLinked&&selectedClips.length<2)} onClick={event=>{event.stopPropagation();command([{type:selectionLinked?'clip.unlink':'clip.link',clip_ids:e.selected}],selectionLinked?'分离音画':'链接音画');}}/></span></Tooltip>
         <Dropdown trigger={['click']} menu={{items:trackItems}}><Button size="small" type="text" icon={<MoreOutlined/>} aria-label={`${track.name} 轨道菜单`}/></Dropdown>
        </div>
@@ -216,11 +237,11 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
       onDragOver={event=>{if(!event.dataTransfer.types.includes('application/x-vac-resource'))return;event.preventDefault();event.dataTransfer.dropEffect=track.locked?'none':'copy';const at=snap((event.clientX-event.currentTarget.getBoundingClientRect().left)/px,event.altKey),r=p.resource;setDrop({track:track.id,at,duration:Math.max(1,Math.round((r?.kind==='image'?5:(r?.out ?? 5)-(r?.in ?? 0))*rate)),insert:insert||event.shiftKey});}}
       onDrop={event=>{event.preventDefault();setDrop(null);try{const data=JSON.parse(event.dataTransfer.getData('application/x-vac-resource'));if(data.session!==p.session?.id||data.project!==e.projectId)throw Error('拖入资源来自其他工程');const at=snap((event.clientX-event.currentTarget.getBoundingClientRect().left)/px,event.altKey);void e.addResource(data.resource,track.id,at,insert||event.shiftKey?'insert':'overwrite').catch(reason=>setNotice(String(reason)));}catch(reason){setNotice(`无法拖入：${String(reason)}`);}}}>
       {inout&&<div className="timeline-inout-band" aria-hidden="true" style={{left:inout.start*px,width:(inout.end-inout.start)*px}}/>}
-      {trackGaps(track.clips).map(gap=><button key={`${gap.start}-${gap.end}`} type="button" className="timeline-gap" aria-label={`空隙 ${frameLabel(gap.start,s.fps)} 至 ${frameLabel(gap.end,s.fps)}，点击闭合`} style={{left:gap.start*px,width:Math.max(2,(gap.end-gap.start)*px)}} disabled={track.locked||e.pending} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();closeGapAt(track,gap.start,gap.end);}}>闭合</button>)}
+      {trackGaps(track.clips).filter(gap=>(gap.end-gap.start)*px>=24).map(gap=><button key={`${gap.start}-${gap.end}`} type="button" className="timeline-gap" aria-label={`空隙 ${frameLabel(gap.start,s.fps)} 至 ${frameLabel(gap.end,s.fps)}，点击闭合`} style={{left:gap.start*px,width:(gap.end-gap.start)*px}} disabled={track.locked||e.pending} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();closeGapAt(track,gap.start,gap.end);}}>闭合</button>)}
       {(headSnap||ghost?.snapped)&&<div className="timeline-snap-flash" style={{left:e.head*px}} aria-hidden="true"/>}
       <div className={`timeline-playhead${headSnap||ghost?.snapped?' is-snapped':''}`} style={{left:e.head*px}}/>
       {track.clips.map(clip=><Dropdown key={clip.id} trigger={['contextMenu']} menu={{items:clipMenu(clip,track)}} onOpenChange={open=>{if(open){if(!selected.has(clip.id))e.select([clip.id]);e.setSelectedTrack(track.id);}}}>
-       <div className={`timeline-clip${track.kind==='code'?' is-code':''}${clip.origin.actor.startsWith('agent')?' is-agent':''}${selected.has(clip.id)?' is-selected':''}${clip.link_id?' is-linked':''}${track.hidden||track.muted?' is-disabled':''}`} data-clip-id={clip.id} role="button" tabIndex={0} aria-label={`${clip.name} · ${track.kind} · ${frameLabel(clip.at,s.fps)}`} aria-pressed={selected.has(clip.id)} style={{left:clip.at*px,width:Math.max(3,clip.duration*px),['--clip-fill' as string]:clipBarFill(track.kind,clip.origin.actor,clip.color)}}
+       <div className={`timeline-clip${track.kind==='code'?' is-code':''}${clip.origin.actor.startsWith('agent')?' is-agent':''}${selected.has(clip.id)?' is-selected':''}${clip.link_id?' is-linked':''}${track.hidden||track.muted||(soloKinds.has(track.kind)&&!track.solo)?' is-disabled':''}`} data-clip-id={clip.id} role="button" tabIndex={0} aria-label={`${clip.name} · ${track.kind} · ${frameLabel(clip.at,s.fps)}`} aria-pressed={selected.has(clip.id)} style={{left:clip.at*px,width:Math.max(3,clip.duration*px),['--clip-fill' as string]:clipBarFill(track.kind,clip.origin.actor,clip.color)}}
         onPointerDown={event=>begin(event,clip,track,'move')} onPointerMove={move} onPointerUp={finish}
         onDoubleClick={event=>{event.stopPropagation();e.select([clip.id]);e.setSelectedTrack(track.id);void p.selectResource(clip.resource_id);window.dispatchEvent(new CustomEvent('vac:open-source',{detail:{resourceId:clip.resource_id,time:timeSeconds(clip.source_in)}}));}}
         onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();e.select([clip.id]);e.setSelectedTrack(track.id);}}}>
@@ -233,7 +254,8 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
         <span className="clip-trim trim-left" title="拖动修剪起点；也可在右侧设置起始帧与时长" onPointerDown={event=>begin(event,clip,track,'left')} onPointerMove={move} onPointerUp={finish}/><span className="clip-trim trim-right" title="拖动修剪终点；也可在右侧设置时长" onPointerDown={event=>begin(event,clip,track,'right')} onPointerMove={move} onPointerUp={finish}/>
        </div>
       </Dropdown>)}
-      {ghost&&ghost.target===track.id&&<div className="timeline-ghost" style={{left:(ghost.kind==='left'?ghost.at+ghost.delta:ghost.at+(ghost.kind==='move'?ghost.delta:0))*px,width:Math.max(1,(ghost.end-ghost.at+(ghost.kind==='right'?ghost.delta:ghost.kind==='left'?-ghost.delta:0))*px)}}>{track.locked?'轨道已锁定':`${frameLabel(ghost.at+ghost.delta,s.fps)}${ghost.snapped?' · 已吸附':''} · Esc 取消`}</div>}
+      {ghost&&ghost.target===track.id&&<div className="timeline-ghost" style={{left:(ghost.kind==='left'?ghost.at+ghost.delta:ghost.at+(ghost.kind==='move'?ghost.delta:0))*px,width:Math.max(1,(ghost.end-ghost.at+(ghost.kind==='right'?ghost.delta:ghost.kind==='left'?-ghost.delta:0))*px)}}>{track.locked?'轨道已锁定':ghost.kind==='right'?`终点 ${frameLabel(Math.max(ghost.at+1,ghost.end+ghost.delta),s.fps)} · 时长 ${frameLabel(Math.max(1,ghost.end-ghost.at+ghost.delta),s.fps)}${ghost.snapped?' · 已吸附':''} · Esc 取消`:ghost.kind==='left'?`起点 ${frameLabel(Math.max(0,ghost.at+ghost.delta),s.fps)} · 时长 ${frameLabel(Math.max(1,ghost.end-ghost.at-ghost.delta),s.fps)}${ghost.snapped?' · 已吸附':''} · Esc 取消`:`${frameLabel(Math.max(0,ghost.at+ghost.delta),s.fps)}${ghost.ids.length>1?`（共 ${ghost.ids.length} 项）`:''}${ghost.snapped?' · 已吸附':''} · Esc 取消`}</div>}
+      {ghost&&ghost.kind==='move'&&ghost.ids.length>1&&track.clips.filter(c=>c.id!==ghost.id&&ghost.ids.includes(c.id)).map(c=><div key={`ghost-${c.id}`} className="timeline-ghost" aria-hidden="true" style={{left:Math.max(0,c.at+ghost.delta)*px,width:Math.max(1,c.duration*px)}}>{frameLabel(Math.max(0,c.at+ghost.delta),s.fps)}</div>)}
       {drop&&affectedDrop(track)&&<div className="timeline-drop" style={{left:drop.at*px,width:drop.duration*px}}>{track.locked?'涉及锁定轨道，不能放入':`${drop.insert?'插入 · 后续内容及标记后移':`覆盖 ${clipCount(track,drop.at,drop.duration)} 个片段`}${track.kind==='video'&&audioCount?` · 同时放入 ${audioCount} 条音轨，不足时扩展`:''}`}</div>}
       {drop&&affectedDrop(track)&&<div className={`timeline-drop-guide${drop.track===track.id?' is-target':''}`} style={{left:drop.at*px}} aria-hidden="true">{drop.track===track.id&&<span>{frameLabel(drop.at,s.fps)}</span>}</div>}
      </div>
@@ -246,11 +268,11 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
    <span><kbd>M</kbd> 标记</span><span className="hk-sep">·</span>
    <span>引用到脚本</span><span className="hk-sep">·</span>
    <span><kbd>I</kbd>/<kbd>O</kbd> 入出点</span><span className="hk-sep">·</span>
-   <span><kbd>Delete</kbd> 波纹删</span><span className="hk-sep">·</span>
+   <span><kbd>Delete</kbd>/<kbd>Backspace</kbd> 波纹删</span><span className="hk-sep">·</span>
    <span><kbd>Shift</kbd>+<kbd>Delete</kbd> 留空隙</span><span className="hk-sep">·</span>
    <span><kbd>Ctrl</kbd>+<kbd>K</kbd> 分割</span><span className="hk-sep">·</span>
    <span><kbd>Space</kbd> 播放</span>
-   {notice?<Typography.Text type="secondary" style={{marginInlineStart:'auto'}}>{notice}</Typography.Text>:<Typography.Text type="secondary" style={{marginInlineStart:'auto'}}>Alt 暂停吸附 / 单独选择 · 点击空隙闭合 · Esc 取消</Typography.Text>}
+   {notice?<Typography.Text type="secondary" style={{marginInlineStart:'auto'}}>{notice}</Typography.Text>:<Typography.Text type="secondary" style={{marginInlineStart:'auto'}}>Ctrl+滚轮缩放 · Shift+滚轮横移 · Alt 暂停吸附 · Esc 取消</Typography.Text>}
   </div>
  </section>;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Checkbox, Collapse, Flex, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Collapse, Flex, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Tag, Tooltip, Typography } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { api } from '../api';
 import { projectApi } from '../projectApi';
@@ -196,11 +196,11 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
   useEffect(() => {
     if (!scriptId || !record.data) return;
     return projectWorkspace.registerEditor(`script:${scriptId}`, { dirty, flush: async () => {
-      if (!dirty) return;
+      if (!dirty || !canParse) return;
       const saved = await api.saveScript(scriptId, { expected_version: loadedVersion, visible_set_sha: visible.data?.sha256 ?? '', title, body, references,sequence_id:sequenceEditor.sequenceId, segments: drafts, tts_enabled: tts, subtitles_enabled: subtitles, allow_web_research: research });
       await accept(saved);
     } });
-  }, [scriptId, dirty, loadedVersion, title, body, references,segments, tts, subtitles, research, visible.data?.sha256, projectWorkspace.registerEditor]);
+  }, [scriptId, dirty, canParse, loadedVersion, title, body, references,segments, tts, subtitles, research, visible.data?.sha256, projectWorkspace.registerEditor]);
   const latest = record.data;
   const saveScript = async () => {
     if (!scriptId || !latest || locked.current && generating) throw new Error('请等待脚本读取或生成完成');
@@ -230,8 +230,8 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
       {!list.isPending && !list.data?.length && <Button type="primary" loading={busy} onClick={() => invoke(async () => {
         const sc = await api.enterScript(assetId); setPicked(sc.script_id); await client.invalidateQueries({ queryKey: ['scripts', assetId] });
       })}>新建脚本</Button>}
-      {list.data && list.data.length > 1 && <Select aria-label="脚本版本组" value={scriptId} disabled={busy || dirty} onChange={v => { setPicked(v); setLoadedId(''); }}
-        options={list.data.map(s => ({ value: s.script_id, label: s.title || s.script_id }))} />}
+      {list.data && list.data.length > 1 && <Tooltip title={dirty ? '请先保存当前脚本修改后再切换' : undefined}><span><Select aria-label="脚本版本组" value={scriptId} disabled={busy || dirty} onChange={v => { setPicked(v); setLoadedId(''); }}
+        options={list.data.map(s => ({ value: s.script_id, label: s.title || s.script_id }))} /></span></Tooltip>}
       {record.isError && <Alert type="error" message={errorText(record.error)} />}
       {scriptId && <Spin spinning={record.isLoading}>
         <Flex vertical gap={12}>
@@ -240,9 +240,9 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
           {dirty && latest?.version !== loadedVersion && <Alert type="warning" message="其他操作已保存了新修订，当前编辑不会覆盖它"
             action={<Popconfirm title="放弃本地编辑并载入最新修订？" onConfirm={() => latest && apply(latest)}><Button>载入最新修订</Button></Popconfirm>} />}
           <Space wrap>
-            <Button type="primary" disabled={!canEdit || !canParse} onClick={() => invoke(async () => {
+            <Tooltip title={!canParse ? '脚本存在语法或引用错误，请先修正后再保存' : undefined}><span><Button type="primary" disabled={!canEdit || !canParse} onClick={() => invoke(async () => {
               await saveScript();setNotice('脚本已保存，Agent 可读取当前修订。');
-            })}>保存脚本</Button>
+            })}>保存脚本</Button></span></Tooltip>
             <Button onClick={() => void projectWorkspace.exportScript(scriptId).catch(e => setFailure(errorText(e)))}>导出 .avs</Button>
             {navigate && <Button onClick={() => navigate(drawRoute({ project: projectId, slot: scriptId, engine: 'hyperframes', focus: 'source' }))}>在绘制页打开</Button>}
             <Tag>{dirty ? '尚未保存' : `已保存 · 修订 ${latest?.version ?? 0}`}</Tag>
@@ -338,10 +338,8 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
           </aside></div>
           <Typography.Text type="secondary">每段可覆盖配音和字幕开关；声音细调在 TTS 专页保存回当前脚本修订。显式字幕始终生效，画面使用当前工程素材。</Typography.Text>
 
-          <Collapse size="small" activeKey={showSegments?["segments"]:[]} onChange={keys=>setShowSegments(keys.length>0)} items={[{key:"segments",label:"分段文稿、配音与历史",children:<>
-          {dock ? (
-            <Collapse size="small" defaultActiveKey={[]} items={[{ key: 'advanced', label: 'Agent 出稿 · 分段 · 历史', children: (
-              <Flex vertical gap={8}>
+          <Collapse size="small" activeKey={showSegments?["segments"]:[]} onChange={keys=>setShowSegments(keys.length>0)} items={[{key:"segments",label:"分段文稿、配音与历史",children:
+            <Flex vertical gap={8}>
           {latest?.questions?.length ? <Alert type="warning" message="Agent 需要补充信息" description={latest.questions.map((q, i) => <div key={i}>{q}</div>)} /> : null}
           {paragraphs.map((p, i) => {
             const seg = drafts[i];
@@ -373,52 +371,30 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
 
           {!dirty && latest && <ScriptDeliveryPanel scriptId={scriptId} active={active} />}
           <Collapse items={[{ key: 'history', label: `修订历史（${revisions.data?.length ?? 0}）`, children: <Space wrap>{revisions.data?.map(r => <Button key={r.version} onClick={() => setHistory(r)}>修订 {r.version} · {r.action}</Button>)}</Space> }]} />
-              </Flex>
-            )}]} />
-          ) : (
-            <>
-          {latest?.questions?.length ? <Alert type="warning" message="Agent 需要补充信息" description={latest.questions.map((q, i) => <div key={i}>{q}</div>)} /> : null}
-          {paragraphs.map((p, i) => {
-            const seg = drafts[i];
-            const choices = p.video ? currentMedia.filter(m => m.name === p.video) : currentMedia;
-            return <Card size="small" title={`第 ${i + 1} 段`} key={`${i}-${p.source}`} className="script-paragraph">
-              <Flex vertical gap={8}>
-                <Typography.Text>{p.instruction || '仅特殊语法段'}</Typography.Text>
-                <Space wrap>
-                  <Checkbox checked={seg.tts_enabled ?? tts} disabled={!canEdit || !canParse} onChange={e => editSegment(i, { tts_enabled: e.target.checked })}>本段配音</Checkbox>
-                  <Checkbox checked={seg.subtitles_enabled ?? subtitles} disabled={!canEdit || !canParse} onChange={e => editSegment(i, { subtitles_enabled: e.target.checked })}>本段自动字幕</Checkbox>
-                  {(seg.tts_enabled ?? tts) && <Button disabled={dirty || busy || !navigate} onClick={() => navigate?.({ workspace: 'tts', scriptId, scriptVersion: loadedVersion, scriptSegment: i })}>到 TTS 专页调整第 {i + 1} 段</Button>}
-                </Space>
-                <Space wrap>{p.video && <Tag>强制视频：{p.video}</Tag>}{p.shot_card && <Tag>镜头卡：{p.shot_card}</Tag>}{p.subtitle && <Tag>强制字幕：{p.subtitle.text}</Tag>}{p.effect && <Tag>画面效果：{p.effect}</Tag>}</Space>
-                <label htmlFor={`script-narration-${i}`}>实际旁白文稿（可手写，也可由 Agent 生成）</label>
-                <Input.TextArea id={`script-narration-${i}`} value={seg.narration} disabled={!canEdit || !canParse} rows={3} maxLength={2000}
-                  onChange={e => editSegment(i, { narration: e.target.value })} />
-                <Select aria-label={`第${i + 1}段视频`} value={seg.media_id || undefined} disabled={!canEdit || !canParse} placeholder="选择搭配的视频"
-                  options={choices.map(m => ({ value: m.id, label: `${m.name} · ${m.asset_id}` }))} onChange={id => {
-                    const m = currentMedia.find(m => m.id === id)!; editSegment(i, { media_id: id, start: m.in, end: Math.min(m.out, m.in + 8) });
-                  }} />
-                <Space wrap>
-                  <span>源视频起点（秒）</span><InputNumber aria-label={`第${i + 1}段起点`} min={0} value={seg.start} disabled={!canEdit || !canParse} onChange={v => editSegment(i, { start: v ?? 0 })} />
-                  <span>终点（秒）</span><InputNumber aria-label={`第${i + 1}段终点`} min={0} value={seg.end} disabled={!canEdit || !canParse} onChange={v => editSegment(i, { end: v ?? 0 })} />
-                </Space>
-              </Flex>
-            </Card>;
-          })}
-          {(latest?.sources?.length ?? 0) > 0 && <Collapse items={[{ key: 'sources', label: '本次实际查证的文字资料', children: latest!.sources.map(s => <div key={s.url}><Typography.Link href={s.url} target="_blank" rel="noreferrer">{s.title}</Typography.Link></div>) }]} />}
-
-          {!dirty && latest && <ScriptDeliveryPanel scriptId={scriptId} active={active} />}
-          <Collapse items={[{ key: 'history', label: `修订历史（${revisions.data?.length ?? 0}）`, children: <Space wrap>{revisions.data?.map(r => <Button key={r.version} onClick={() => setHistory(r)}>修订 {r.version} · {r.action}</Button>)}</Space> }]} />
-            </>
-          )}
-
-          </>}]} />
+            </Flex>
+          }]} />
         </Flex>
       </Spin>}
       {failure && <Alert type="error" showIcon role="alert" message={failure} closable onClose={() => setFailure('')} />}
       {notice && <Alert type="info" showIcon message={notice} closable onClose={() => setNotice('')} />}
     </Flex>
-    <Modal title={history ? `修订 ${history.version}` : ''} open={Boolean(history)} onCancel={() => setHistory(undefined)} footer={null}>
-      <pre className="script-history">{history ? JSON.stringify(JSON.parse(history.snapshot), null, 2) : ''}</pre>
+    <Modal title={history ? `修订 ${history.version} · ${history.action}` : ''} open={Boolean(history)} onCancel={() => setHistory(undefined)} footer={null}>
+      {(() => {
+        if (!history) return null;
+        try {
+          const parsed = JSON.parse(history.snapshot) as { title?: string; body?: string; segments?: unknown[]; script?: { title?: string; body?: string } };
+          const snapTitle = parsed.title ?? parsed.script?.title ?? '';
+          const snapBody = parsed.body ?? parsed.script?.body ?? '';
+          const segCount = Array.isArray(parsed.segments) ? parsed.segments.length : undefined;
+          return <Flex vertical gap={8}>
+            {snapTitle && <Typography.Text strong>{snapTitle}</Typography.Text>}
+            {segCount !== undefined && <Typography.Text type="secondary">共 {segCount} 个分段</Typography.Text>}
+            {snapBody ? <pre className="script-history">{snapBody}</pre> : <pre className="script-history">{JSON.stringify(parsed, null, 2)}</pre>}
+          </Flex>;
+        } catch {
+          return <pre className="script-history">{history.snapshot}</pre>;
+        }
+      })()}
     </Modal>
   </Card>;
 }

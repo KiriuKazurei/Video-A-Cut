@@ -60,8 +60,18 @@ export function EditorRightDock({ navigate, active, route, assetId, stripOnly = 
       setOpen(prev => ({ ...prev, script: true }));
       onExpand?.();
     };
+    const openProperties = () => {
+      if (!active) return;
+      setScriptFocus(false);
+      setOpen(prev => ({ ...prev, properties: true }));
+      onExpand?.();
+    };
     window.addEventListener('vac:open-script-dock', openScript);
-    return () => window.removeEventListener('vac:open-script-dock', openScript);
+    window.addEventListener('vac:open-properties-dock', openProperties);
+    return () => {
+      window.removeEventListener('vac:open-script-dock', openScript);
+      window.removeEventListener('vac:open-properties-dock', openProperties);
+    };
   }, [active, onExpand]);
   return <aside className={`editor-right-dock${stripOnly ? ' is-strip-only' : ''}${scriptFocus ? ' is-script-focus' : ''}`} aria-label="编辑器侧栏">
     {MODULES.map(mod => {
@@ -84,8 +94,8 @@ export function EditorRightDock({ navigate, active, route, assetId, stripOnly = 
             <ScriptWorkspace route={route} navigate={navigate} assetId={assetId} active={active && isOpen} dock />
           </>}
           {mod.id === 'properties' && <>
-            <TimelineInspector />
             {codeSelected && <CodeClipWorkbench active={active && isOpen} navigate={navigate} />}
+            <TimelineInspector />
           </>}
           {mod.id === 'skill' && <SkillRunModule navigate={navigate} active={active && isOpen} />}
           {mod.id === 'history' && <Table size="small" pagination={false} rowKey="id" locale={{ emptyText: '暂无编辑历史' }} dataSource={e.view?.history ?? []} columns={[

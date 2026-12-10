@@ -33,5 +33,10 @@ export function useDrawPreview(project:string,session:string,composition:DrawCom
   latest.current={c:composition,frame,serial:++serial.current,signature:composition.content_version+JSON.stringify(composition.document)};
   setState('updating');wake.current();
  },[composition,frame]);
- return {picture,state,error};
+ const retry=()=>{
+  if(!latest.current)return;
+  latest.current={...latest.current,serial:++serial.current};
+  setState('updating');setError('');wake.current();
+ };
+ return {picture,state,error,retry};
 }

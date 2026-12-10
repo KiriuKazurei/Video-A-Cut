@@ -125,6 +125,7 @@ export const appTheme: ThemeConfig = {
     },
     Button: {
       defaultBg: CONTROL_BG, defaultBorderColor: BORDER, defaultColor: TEXT,
+      primaryColor: WINDOW_BG,
       primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none'
     },
     Input: { colorBgContainer: CONTROL_BG, activeBorderColor: ACCENT, hoverBorderColor: ACCENT },
@@ -143,7 +144,7 @@ export const siderTheme: ThemeConfig = {
   algorithm: theme.darkAlgorithm,
   token: BASE_TOKEN,
   components: {
-    // inherit:false 不会带上 appTheme 的 Button 覆写，阴影要在这里单独关掉。
-    Button: { primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' }
+    // inherit:false 不会带上 appTheme 的 Button 覆写，阴影与主按钮深字对比度要在这里单独声明。
+    Button: { primaryColor: WINDOW_BG, primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' }
   }
 };

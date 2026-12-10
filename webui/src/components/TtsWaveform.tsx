@@ -70,7 +70,7 @@ export function TtsWaveform({
       onPointerMove={onPointerMove}
       onPointerUp={e => { try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* */ } }}
     >
-      {peaks.map((v, i) => <rect key={i} x={i * 5 + 1} y={60 - Math.max(1, v * 54)} width="3" height={Math.max(2, v * 108)} rx="1" />)}
+      {peaks.map((v, i) => <rect key={i} className={progress > 0 && i / peaks.length <= progress ? 'is-played' : undefined} x={i * 5 + 1} y={60 - Math.max(1, v * 54)} width="3" height={Math.max(2, v * 108)} rx="1" />)}
       <line className="tts-playhead" x1={playheadX} x2={playheadX} y1="0" y2="120" />
     </svg> : <span>{error || (url ? '正在读取音频波形…' : '生成试听后显示音频波形')}</span>}
   </div>;

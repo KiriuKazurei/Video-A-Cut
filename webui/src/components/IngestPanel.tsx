@@ -226,7 +226,9 @@ function RunDetail({ runId, policy, busy, act, onCleanup }: { runId: string; pol
           onClick={() => act(() => ingestApi.retry(runId, run.version, run.stage))}>重试失败步骤（复用已校验进度）</Button>}
       </Space>}
       {probe && <ProbeSummary view={view.data} />}
-      {probe && run.state === 'awaiting_review' && <AnalysisForm view={view.data} busy={busy} act={act} />}
+      {probe && run.state === 'awaiting_review' && (run.stage === 'segment_review'
+        ? <Collapse size="small" defaultActiveKey={[]} items={[{ key: 'analysis', label: '调整切分参数并重新分析', children: <AnalysisForm view={view.data} busy={busy} act={act} /> }]} />
+        : <AnalysisForm view={view.data} busy={busy} act={act} />)}
       {run.state === 'awaiting_review' && run.stage === 'segment_review' && view.data.segments &&
         <SegmentReview key={`${run.run_id}-${run.analysis_revision}`} view={view.data} policy={policy} busy={busy} act={act} />}
       {run.state === 'ready' && <ReadyFiles view={view.data} />}
@@ -471,6 +473,7 @@ function SegmentReview({ view, policy, busy, act }: { view: IngestRunView; polic
         }))}>保存选择版本</Button>
       </Form.Item>
     </Form>
+    {picked.size === 0 && <Typography.Text type="secondary">请先在上方勾选至少一个候选片段后再保存选择版本。</Typography.Text>}
     {problem && picked.size > 0 && <Alert type="error" showIcon role="alert" message={problem} />}
     {run.selection_revision > 0 && <Card size="small" type="inner" className="ingest-prepare" title={`当前选择版本 r${run.selection_revision}`}>
       <Hint>{lastSel?.selected_segments.length ?? 0} 段 · {lastSel?.output.fps} fps。生成短片前需绑定一个已保存的处理预设（帧预算按它计算，不调用任何模型）。</Hint>

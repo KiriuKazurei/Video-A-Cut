@@ -14,8 +14,9 @@ export function AppTour({ open, onClose }: { open: boolean; onClose: () => void 
   const steps = useMemo<NonNullable<TourProps['steps']>>(() => {
     const present = (selector: string) => open && Boolean(find(selector)());
     const side = present('.dock-left') ? '.dock-left' : present('.app-header-right') ? '.app-header-right' : '';
-    // 「自动模式」切换只在编辑页的开始卡里；不在当前页（或没有该切换）时，这一步整个省略，不指向空位
+    // 「自动模式」与「下一步」按钮仅在当前页可见时展示，避免指向空位
     const autoToggle = present('.start-mode');
+    const nextStep = present('.next-step-btn');
     return [
       {
         title: '欢迎使用 Video Auto Cut',
@@ -24,14 +25,16 @@ export function AppTour({ open, onClose }: { open: boolean; onClose: () => void 
       },
       {
         title: '顶部：工作区',
-        description: '「资源管理」放素材；「编辑」里导入与多轨剪辑；「绘制」做程序化构图；「导出」下载成片，直接在「编辑」查看效果；「TTS」试听配音；「设置」放高级选项。按键盘 1~6 也能直接切换。绘制是少开顶栏分页的显式例外，页内不再拆子页。',
+        description: '「资源管理」放素材；「编辑」里多轨剪辑并打开右侧脚本坞；「绘制」做程序化构图；「模板库」浏览与管理 Shotcraft 镜头卡；「导出」下载成片与监控任务；「TTS」试听配音。「设置」从顶部「文件」菜单进入。按键盘 1~6 可快速切换顶栏工作区。',
         target: find('.app-nav-wrap')
       },
-      {
-        title: '下一步：不知道做什么就点它',
-        description: '页面右上方的蓝色按钮会根据当前素材和流程的真实状态，告诉你下一步该做什么；如果暂时不能点，鼠标放上去会写明还缺什么。',
-        target: find('.next-step-btn')
-      },
+      nextStep
+        ? {
+            title: '下一步：不知道做什么就点它',
+            description: '页面右上方的蓝色按钮会根据当前素材和流程的真实状态，告诉你下一步该做什么；如果暂时不能点，鼠标放上去会写明还缺什么。',
+            target: find('.next-step-btn')
+          }
+        : undefined,
       autoToggle
         ? {
             title: '一句话自动模式',

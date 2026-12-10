@@ -49,8 +49,17 @@ export function ProjectMenuBar(props: Props) {
   };
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
+      if (key === 'z' || key === 'y') {
+        const target = event.target;
+        if (target instanceof HTMLElement && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+        if (!active || project.busy) return;
+        event.preventDefault();
+        if (key === 'y' || event.shiftKey) commands.redo();
+        else commands.undo();
+        return;
+      }
       const action = key === 'n' ? commands.new : key === 'o' ? commands.open : key === 's' ? (event.shiftKey ? commands.saveAs : commands.save) : key === 'i' ? commands.import : undefined;
       if (!action) return; event.preventDefault();
       if (project.busy || (!active && (key === 's' || key === 'i'))) return;
@@ -71,7 +80,7 @@ export function ProjectMenuBar(props: Props) {
       { key: 'import', label: '导入', disabled: !active, extra: 'Ctrl+I' }, { key: 'exportScript', label: '导出脚本', disabled: !project.resource?.script_id }, { key: 'close', label: '关闭项目', disabled: !active },
       { type: 'divider' }, { key: 'settings', label: '设置' }, { key: 'exit', label: '退出', disabled: !isDesktop() }
     ] },
-    { key: 'edit', label: '编辑', children: [{ key: 'undo', label: '撤销', disabled: !active }, { key: 'redo', label: '重做', disabled: !active }, { type: 'divider' }, { key: 'cut', label: '剪切' }, { key: 'copy', label: '复制' }, { key: 'paste', label: '粘贴' }, { key: 'remove', label: '移除所选资源', disabled: !project.resource || project.resource.removed }, { type: 'divider' }, { key: 'preferences', label: '首选项' }] },
+    { key: 'edit', label: '编辑', children: [{ key: 'undo', label: '撤销', disabled: !active, extra: 'Ctrl+Z' }, { key: 'redo', label: '重做', disabled: !active, extra: 'Ctrl+Shift+Z' }, { type: 'divider' }, { key: 'cut', label: '剪切' }, { key: 'copy', label: '复制' }, { key: 'paste', label: '粘贴' }, { key: 'remove', label: '移除所选资源', disabled: !project.resource || project.resource.removed }, { type: 'divider' }, { key: 'preferences', label: '首选项' }] },
     { key: 'view', label: '视图', children: [
       ...([['resources', '资源管理'], ['editing', '编辑'], ['script', '脚本'], ['draw', '绘制'], ['templates', '模板库'], ['export', '导出'], ['tts', '配音']] as const).map(([id, label]) => ({ key: `workspace:${id}`, label, disabled: !active && id !== 'templates' })),
       { type: 'divider' }, { key: 'left', label: '显示／隐藏资源栏' }, { key: 'right', label: '显示／隐藏元信息栏' }, { key: 'reset', label: '重置布局' }, { key: 'refresh', label: '刷新' }, { key: 'data', label: '打开数据目录', disabled: !isDesktop() }

@@ -97,9 +97,10 @@ export function StatusMonitor({ connection, events, controlPlane, audit }: Statu
       description: isHumanUnlockRequired(audit.error) ? '审计请求未完成，请检查当前工程或重试。' : '记录治理与任务操作，用于排查问题。' },
     { key: 'tts', title: '语音试听环境', ...ttsState, description: ttsDescription }
   ];
+  const checking = controlPlane.isFetching || audit.isFetching;
   return (
     <Card title="状态监控" bordered={false} className="status-monitor"
-      extra={<Button size="small" onClick={() => void queryClient.invalidateQueries({ predicate: (q) => ['assets', 'audit', 'tts-capabilities', 'ingest'].includes(String(q.queryKey[0])) })}>重新检测</Button>}>
+      extra={<Button size="small" loading={checking} onClick={() => void queryClient.invalidateQueries({ predicate: (q) => ['assets', 'audit', 'tts-capabilities', 'ingest'].includes(String(q.queryKey[0])) })}>重新检测</Button>}>
       <List
         dataSource={rows}
         renderItem={(row) => (

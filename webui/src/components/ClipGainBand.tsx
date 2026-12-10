@@ -37,8 +37,11 @@ export function ClipGainBand({clip,track,px,height}:{clip:TimelineClip;track:Tim
     if(!editable||event.button!==0)return;
     event.stopPropagation();event.preventDefault();
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
-    drag.current={kind:'line',y0:event.clientY,db0:interpolateGain(active,0.5),points:active};
-    setDraft(active);setReadout({x:event.clientX,y:event.clientY,text:formatGainDb(interpolateGain(active,0.5))});
+    const svg=(event.currentTarget.ownerSVGElement??event.currentTarget as SVGSVGElement) as SVGSVGElement;
+    const rect=svg.getBoundingClientRect();
+    const db0=interpolateGain(active,0.5);
+    drag.current={kind:'line',y0:event.clientY,db0,points:active};
+    setDraft(active);setReadout({x:event.clientX-rect.left,y:Math.max(0,dbToY(db0,bandH)-14),text:formatGainDb(db0)});
   };
   const onPointDown=(event:PointerEvent<SVGElement>,index:number)=>{
     if(!editable)return;
@@ -53,7 +56,8 @@ export function ClipGainBand({clip,track,px,height}:{clip:TimelineClip;track:Tim
     }
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
     drag.current={kind:'point',index,points:active};
-    setDraft(active);setReadout({x:event.clientX,y:event.clientY,text:formatGainDb(active[index].db)});
+    const pt=active[index];
+    setDraft(active);setReadout({x:pt.t*width,y:Math.max(0,dbToY(pt.db,bandH)-14),text:formatGainDb(pt.db)});
   };
   const onMove=(event:PointerEvent<SVGElement>)=>{
     const d=drag.current;if(!d)return;event.stopPropagation();
@@ -97,6 +101,7 @@ export function ClipGainBand({clip,track,px,height}:{clip:TimelineClip;track:Tim
     <svg className="clip-gain-band" width={width} height={bandH} viewBox={`0 0 ${width} ${bandH}`} preserveAspectRatio="none"
       aria-label={`音量增益线 ${formatGainDb(interpolateGain(active,0))}`}
       onPointerDown={onLineDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={()=>{drag.current=null;setDraft(null);setReadout(null);}}>
+      <title>拖动调节音量 · 双击添加关键帧 · Alt+点击删除关键帧</title>
       <polyline points={active.map(p=>`${p.t*width},${dbToY(p.db,bandH)}`).join(' ')} fill="none" stroke={GAIN_LINE} strokeWidth={2} vectorEffect="non-scaling-stroke" style={{pointerEvents:'stroke'}}/>
       {/* Invisible wider stroke for easier grabbing */}
       <polyline points={active.map(p=>`${p.t*width},${dbToY(p.db,bandH)}`).join(' ')} fill="none" stroke="transparent" strokeWidth={10} vectorEffect="non-scaling-stroke" style={{pointerEvents:'stroke',cursor:editable?'ns-resize':'default'}} onDoubleClick={onDouble as never}/>

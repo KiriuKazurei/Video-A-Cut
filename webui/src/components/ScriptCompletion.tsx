@@ -3,8 +3,8 @@ import type { TextAreaRef } from 'antd/es/input/TextArea';
 import type { ReferenceCandidate, ScriptReference } from '../timelineContracts';
 import { candidateLabel, insertReference, rebaseReferences } from '../scriptReferences';
 import { completionContext, filterFonts, filterParams, filterSnippets, type CompletionQuery } from '../scriptAuthoring.ts';
-import {useShotCards} from '../shotcraftApi';
-import {directiveCompletions} from '../scriptGrammar';
+import { useShotCards } from '../shotcraftApi';
+import { directiveCompletions } from '../scriptGrammar';
 
 interface Choice {
   replaceStart?: number;
@@ -29,19 +29,20 @@ export function ScriptCompletion({ editor, body, references, directory, fonts = 
 }) {
   const [range, setRange] = useState<CompletionQuery | null>(null), [active, setActive] = useState(0), composing = useRef(false);
   const id = useId(), popup = useRef<HTMLDivElement>(null), [position, setPosition] = useState({ left: 0, top: 0, width: 0, maxHeight: 180 });
-  const {data: shotCards} = useShotCards(Boolean(range?.query.startsWith('#')));
+  const { data: shotCards } = useShotCards(Boolean(range?.query.startsWith('#')));
   const customShots = shotCards?.filter(card => card.user);
   const matching = range?.kind === 'reference' ? directory.filter(c => candidateLabel(c).toLocaleLowerCase().includes(range.query.toLocaleLowerCase())) : [];
   const choices: Choice[] = !range ? [] : range.kind === 'reference'
     ? matching.slice(0, 80).map((c, i) => ({ key: `${c.target_id}:${c.clip_id ?? ''}:${i}`, label: candidateLabel(c), candidate: c }))
     : range.kind === 'registered'
-      ? directiveCompletions(body,range.start+1+range.query.length,'paragraph',customShots).map(item=>({key:item.label,label:item.label,text:item.text,replaceStart:item.start,replaceEnd:item.end}))
+      ? directiveCompletions(body, range.start + 1 + range.query.length, 'paragraph', customShots).map(item => ({ key: item.label, label: item.label, text: item.text, replaceStart: item.start, replaceEnd: item.end }))
     : range.kind === 'snippet'
       ? filterSnippets(range.query, 'paragraph', customShots).map(snippet => ({ key: snippet.key, label: snippet.label, text: snippet.text, selectStart: snippet.selectStart, selectEnd: snippet.selectEnd, openReference: snippet.openReference }))
       : range.kind === 'font'
         ? filterFonts(fonts, range.query).map(font => ({ key: font, label: font, font }))
         : range.pendingQuote ? []
           : filterParams(range.query, range.omit).map(param => ({ key: param.key, label: param.label, text: param.text }));
+  const kindTag = !range ? '' : range.kind === 'reference' ? '引用' : range.kind === 'registered' ? '指令' : range.kind === 'snippet' ? '语法' : range.kind === 'font' ? '字体' : '参数';
   const place = () => {
     const el = editor.current?.resizableTextArea?.textArea;
     if (!el) return;
@@ -72,7 +73,7 @@ export function ScriptCompletion({ editor, body, references, directory, fonts = 
       selStart = selEnd = range.start + text.length;
     } else {
       const raw = choice.text!;
-      const start=choice.replaceStart??range.start,end=choice.replaceEnd??range.end;
+      const start = choice.replaceStart ?? range.start, end = choice.replaceEnd ?? range.end;
       const text = range.kind === 'param' && range.needsComma ? `, ${raw}` : raw;
       nextBody = body.slice(0, start) + text + body.slice(end);
       nextReferences = rebaseReferences(body, nextBody, references);
@@ -90,43 +91,53 @@ export function ScriptCompletion({ editor, body, references, directory, fonts = 
       if (reopen) refresh();
     });
   };
+  const latest = useRef({ range, choices, active, refresh, choose, place });
+  latest.current = { range, choices, active, refresh, choose, place };
+
   useEffect(() => {
     const el = editor.current?.resizableTextArea?.textArea;
     if (!el) return;
-    const key = (event: KeyboardEvent) => {
-      if (event.isComposing || composing.current) return;
-      if ((event.ctrlKey || event.metaKey) && event.key === ' ' && !event.altKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        refresh(true);
-        return;
-      }
-      if (!range) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setRange(null); }
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); setActive(value => (value + (event.key === 'ArrowDown' ? 1 : Math.max(1, choices.length) - 1)) % Math.max(1, choices.length)); }
-      else if ((event.key === 'Enter' || event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) && choices.length) { event.preventDefault(); event.stopPropagation(); choose(choices[active % choices.length]); }
-    };
-    const begin = () => { composing.current = true; setRange(null); }, end = () => { composing.current = false; requestAnimationFrame(() => refresh()); };
-    const up = (event: KeyboardEvent) => {
-      if (['ArrowDown', 'ArrowUp', 'Escape', 'Enter', 'Tab'].includes(event.key)) return;
-      if ((event.ctrlKey || event.metaKey) && event.key === ' ') return;
-      refresh();
-    };
-    const click = () => refresh();
-    const blur = (event: FocusEvent) => { if (!(event.relatedTarget instanceof Node) || !popup.current?.contains(event.relatedTarget)) setRange(null); };
     el.setAttribute('aria-autocomplete', 'list');
     el.setAttribute('aria-controls', id);
     el.setAttribute('aria-expanded', String(!!range));
     if (range && choices.length) el.setAttribute('aria-activedescendant', `${id}-${active % choices.length}`);
     else el.removeAttribute('aria-activedescendant');
+  }, [editor, id, range, choices.length, active]);
+
+  useEffect(() => {
+    const el = editor.current?.resizableTextArea?.textArea;
+    if (!el) return;
+    const key = (event: KeyboardEvent) => {
+      if (event.isComposing || composing.current) return;
+      const cur = latest.current;
+      if ((event.ctrlKey || event.metaKey) && event.key === ' ' && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        cur.refresh(true);
+        return;
+      }
+      if (!cur.range) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setRange(null); }
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); setActive(value => (value + (event.key === 'ArrowDown' ? 1 : Math.max(1, cur.choices.length) - 1)) % Math.max(1, cur.choices.length)); }
+      else if ((event.key === 'Enter' || event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) && cur.choices.length) { event.preventDefault(); event.stopPropagation(); cur.choose(cur.choices[cur.active % cur.choices.length]); }
+    };
+    const begin = () => { composing.current = true; setRange(null); }, end = () => { composing.current = false; requestAnimationFrame(() => latest.current.refresh()); };
+    const up = (event: KeyboardEvent) => {
+      if (['ArrowDown', 'ArrowUp', 'Escape', 'Enter', 'Tab'].includes(event.key)) return;
+      if ((event.ctrlKey || event.metaKey) && event.key === ' ') return;
+      latest.current.refresh();
+    };
+    const click = () => latest.current.refresh();
+    const blur = (event: FocusEvent) => { if (!(event.relatedTarget instanceof Node) || !popup.current?.contains(event.relatedTarget)) setRange(null); };
+    const onPlace = () => latest.current.place();
     el.addEventListener('keydown', key);
     el.addEventListener('keyup', up);
     el.addEventListener('click', click);
     el.addEventListener('blur', blur);
     el.addEventListener('compositionstart', begin);
     el.addEventListener('compositionend', end);
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', onPlace);
+    window.addEventListener('scroll', onPlace, true);
     return () => {
       el.removeEventListener('keydown', key);
       el.removeEventListener('keyup', up);
@@ -134,10 +145,10 @@ export function ScriptCompletion({ editor, body, references, directory, fonts = 
       el.removeEventListener('blur', blur);
       el.removeEventListener('compositionstart', begin);
       el.removeEventListener('compositionend', end);
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', onPlace);
+      window.removeEventListener('scroll', onPlace, true);
     };
-  });
+  }, [editor, id]);
   useEffect(() => { refresh(); }, [body]);
   useEffect(() => { popup.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }); }, [active]);
   useEffect(() => () => { const el = editor.current?.resizableTextArea?.textArea; ['aria-autocomplete', 'aria-controls', 'aria-expanded', 'aria-activedescendant'].forEach(attr => el?.removeAttribute(attr)); }, []);
@@ -151,5 +162,9 @@ export function ScriptCompletion({ editor, body, references, directory, fonts = 
         : range.kind === 'param'
           ? '没有匹配的字幕参数。可用字号或字体。'
           : '没有匹配的语法。可继续输入黑屏、白屏、交叉溶解、字幕或 @。';
-  return <div ref={popup} id={id} className="script-completion" style={position} role="listbox" aria-label="脚本语法补全">{choices.length ? choices.map((choice, index) => <button id={`${id}-${index}`} key={choice.key} type="button" tabIndex={-1} role="option" aria-selected={active % choices.length === index} className={active % choices.length === index ? 'is-active' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(choice)}>{choice.label}</button>) : <span>{empty}</span>}{matching.length > 80 && <span>显示前 80 项；继续输入所属素材、序列或时码可缩小范围。</span>}</div>;
+  return <div ref={popup} id={id} className="script-completion" style={position} role="listbox" aria-label="脚本语法补全">
+    {choices.length ? choices.map((choice, index) => <button id={`${id}-${index}`} key={choice.key} type="button" tabIndex={-1} role="option" aria-selected={active % choices.length === index} className={active % choices.length === index ? 'is-active' : ''} onMouseDown={event => event.preventDefault()} onClick={() => choose(choice)}><span>[{kindTag}] {choice.label}</span></button>) : <span style={{ display: 'block', padding: '6px 8px' }}>{empty}</span>}
+    {matching.length > 80 && <span style={{ display: 'block', padding: '4px 8px' }}>显示前 80 项；继续输入所属素材、序列或时码可缩小范围。</span>}
+    {choices.length > 0 && <span style={{ display: 'block', padding: '4px 8px', fontSize: 11 }}>↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>}
+  </div>;
 }

@@ -38,13 +38,13 @@ export function ScriptDeliveryPanel({ scriptId, assetId, active = true }: { scri
       {!scriptId && (scripts.data?.length ?? 0) > 1 && <Select aria-label="选择交付脚本" value={id} disabled={render.isPending} options={scripts.data!.map(s => ({ value: s.script_id, label: s.title || s.script_id }))} onChange={setPicked} />}
       {!id && !scripts.isPending && <Empty description="当前资产还没有脚本，请先在脚本工作台创建并保存。" />}
       {w && <>
-        <Space wrap><Typography.Text>{w.script.title || w.script.script_id} · 修订 {w.version}</Typography.Text><Tag>{ready ? '交付有效' : '已保存'}</Tag></Space>
+        <Space wrap><Typography.Text>{w.script.title || w.script.script_id} · 修订 {w.version}</Typography.Text>{ready ? <Tag color="success">交付有效</Tag> : w.delivery && w.delivery.version !== w.version ? <Tag color="warning">交付已过期（上次修订 {w.delivery.version}）</Tag> : <Tag>已保存</Tag>}</Space>
         {!complete && <Alert type="info" showIcon message="此处交付已编排的段落。需要根据创作要求选材和剪辑时，请在脚本工作台交给外部 Agent。" />}
         <Button type="primary" loading={render.isPending} disabled={!complete || !active} onClick={() => render.mutate({ id: id!, version: w.version, sha: w.script.visible_set_sha })}>{ready ? '重新生成当前修订成片' : '生成成片与 Premiere 包'}</Button>
       </>}
       {preview && info && <>
         <video ref={video} key={preview} src={preview} controls preload="metadata" aria-label={`脚本修订 ${info.version} 成片预览`} style={{ width: '100%', maxHeight: 420 }} />
-        <Alert showIcon type={info.basic_quality?.status === 'passed' ? 'success' : 'warning'} message={info.basic_quality?.status === 'passed' ? '基础检验通过' : info.basic_quality?.status === 'failed' ? '基础检验发现异常，仍可交付' : '基础检验未完成'} description={info.basic_quality?.issues.map(i => `${i.kind === 'black' ? '黑屏' : '静音'} ${i.start.toFixed(1)}–${i.end.toFixed(1)} 秒`).join('、')} />
+        <Alert showIcon type={info.basic_quality?.status === 'passed' ? 'success' : 'warning'} message={info.basic_quality?.status === 'passed' ? '基础检验通过' : info.basic_quality?.status === 'failed' ? `基础检验发现 ${info.basic_quality.issues.length} 处异常，仍可交付` : '基础检验未完成'} description={info.basic_quality?.issues.length ? <Space wrap size={[6, 6]}>{info.basic_quality.issues.map((i, idx) => <Button key={idx} size="small" onClick={() => { if (video.current) { video.current.currentTime = i.start; void video.current.play().catch(() => {}); } }}>{i.kind === 'black' ? '黑屏' : '静音'} {i.start.toFixed(1)}–{i.end.toFixed(1)}s</Button>)}</Space> : undefined} />
         <Typography.Text type="secondary">{info.width}×{info.height} · {info.duration.toFixed(3)} 秒 · {info.frames} 帧 · {info.tts_enabled ? '包含旁白混音' : '无配音'}。预览和交付包对应同一修订。</Typography.Text>
         <Space wrap>
           <Button type="primary" href={apiURL(`/api/scripts/${encodeURIComponent(id!)}/delivery.zip?${query}`)}>进入 Premiere：下载交付包</Button>

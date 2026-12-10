@@ -61,3 +61,14 @@ test('sider theme turns button shadows off without inheriting appTheme', () => {
   assert.match(css, /\.ant-tabs-tab-active\s+\.ant-tabs-tab-btn[\s\S]*text-shadow:\s*none\s*!important/);
   assert.match(css, /\.ant-tabs-nav-wrap::before[\s\S]*box-shadow:\s*none\s*!important/);
 });
+
+test('primary buttons, skip link, focus outline, and secondary text meet WCAG AA contrast', () => {
+  const app = theme.slice(theme.indexOf('export const appTheme'), theme.indexOf('export const siderTheme'));
+  const sider = theme.slice(theme.indexOf('export const siderTheme'));
+  assert.match(app, /primaryColor:\s*WINDOW_BG/);
+  assert.match(sider, /primaryColor:\s*WINDOW_BG/);
+  assert.match(css, /--vac-focus-outline:\s*2px\s+solid\s+var\(--vac-accent\)/);
+  assert.match(css, /\.skip-link\s*\{[^}]*background:\s*var\(--vac-accent\)[^}]*color:\s*var\(--vac-bg\)/);
+  assert.match(timelineCss, /\.editor-dock-badge\s*\{[^}]*background:\s*var\(--vac-accent\)[^}]*color:\s*var\(--vac-bg\)/);
+  assert.doesNotMatch(css, /color-mix\(\s*in\s+srgb\s*,\s*var\(--vac-text-2\)\s+\d+%\s*,\s*transparent\s*\)/);
+});

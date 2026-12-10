@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Checkbox, Flex, Form, Grid, Input, InputNumber, List, Popconfirm, Segmented, Slider, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Flex, Form, Grid, Input, InputNumber, List, Popconfirm, Segmented, Slider, Space, Tag, Tooltip, Typography } from 'antd';
 import { PlayCircleOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { api } from '../api';
-import { DEFAULT_TTS_SETTINGS, TTS_MOODS, currentTtsPreview, ttsDraftError, ttsDraftKey, ttsInstruction, type TtsSettings, type TtsTemplate } from '../ttsContracts';
+import { ENGINE_LABELS, DEFAULT_TTS_SETTINGS, TTS_MOODS, currentTtsPreview, ttsDraftError, ttsDraftKey, ttsInstruction, type TtsSettings, type TtsTemplate } from '../ttsContracts';
 import { ValueSelect, errorText } from '../components/ui';
 import { TtsPlayer } from '../components/TtsPlayer';
 import type { RouteState } from '../navigation';
@@ -228,7 +228,7 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
           </Space>
           <Space wrap>
             <Button onClick={loadSkillSegment}>载入当前段</Button>
-            <Button type="primary" loading={skillVoiceSave.isPending} disabled={!currentSkillVoice || (skillEnabled && Boolean(draftError))} onClick={() => skillVoiceSave.mutate()}>回写到 Skill 运行</Button>
+            <Tooltip title={!currentSkillVoice ? '请先点击「载入当前段」后再回写' : (skillEnabled && draftError) ? draftError : undefined}><span><Button type="primary" loading={skillVoiceSave.isPending} disabled={!currentSkillVoice || (skillEnabled && Boolean(draftError))} onClick={() => skillVoiceSave.mutate()}>回写到 Skill 运行</Button></span></Tooltip>
             <Button onClick={() => navigate?.({ workspace: 'editing', scriptId: '' })}>回到 Skill 运行定稿</Button>
           </Space>
         </>}
@@ -248,7 +248,7 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
             <Typography.Text type="secondary">成片起点 {((scriptTimelineStarts(script.data!)[segmentIndex] ?? 0) + voiceOffset).toFixed(3)} 秒</Typography.Text>
           </Space>
           <Space wrap>
-            <Button type="primary" loading={voiceSave.isPending} disabled={staleVoice || Boolean(saveError) || (voiceEnabled && Boolean(draftError))} onClick={() => voiceSave.mutate({ id: scriptId, key: voiceKey, form: voiceFormKey, body: { expected_version: voiceVersion, visible_set_sha: script.data!.script.visible_set_sha, segment_index: segmentIndex, narration: text, settings: { ...settings }, offset_seconds: voiceOffset, enabled: voiceEnabled, accept_external: voiceConsent } })}>回写到脚本新修订</Button>
+            <Tooltip title={staleVoice ? '脚本修订或段落已变化，请先点击「载入当前段」' : saveError ? saveError : (voiceEnabled && draftError) ? draftError : undefined}><span><Button type="primary" loading={voiceSave.isPending} disabled={staleVoice || Boolean(saveError) || (voiceEnabled && Boolean(draftError))} onClick={() => voiceSave.mutate({ id: scriptId, key: voiceKey, form: voiceFormKey, body: { expected_version: voiceVersion, visible_set_sha: script.data!.script.visible_set_sha, segment_index: segmentIndex, narration: text, settings: { ...settings }, offset_seconds: voiceOffset, enabled: voiceEnabled, accept_external: voiceConsent } })}>回写到脚本新修订</Button></span></Tooltip>
             <Popconfirm title="载入当前段会替换本页尚未回写的设置，继续？" disabled={!dirty && !voiceDirty} onConfirm={loadVoiceTarget}><Button disabled={voiceSave.isPending} onClick={() => { if (!dirty && !voiceDirty) loadVoiceTarget(); }}>载入当前段</Button></Popconfirm>
             {voiceDirty && <Typography.Text type="warning">有尚未回写的段落配音修改</Typography.Text>}
             <Button disabled={voiceSave.isPending} onClick={() => onReturnToScript?.(script.data!.script.asset_id, scriptId)}>回到脚本定稿</Button>
@@ -267,7 +267,7 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
                 <Popconfirm title="加载模板将替换未保存草稿" disabled={!dirty && !voiceDirty} onConfirm={() => load(t)}>
                   <Button type="text" block disabled={pending} onClick={() => { if (!dirty && !voiceDirty) load(t); }} className="tts-template-button">{t.name}</Button>
                 </Popconfirm>
-                <Typography.Text type="secondary">v{t.revision} · {t.settings.engine === 'stepfun' ? 'StepAudio' : 'SAPI'}</Typography.Text>
+                <Typography.Text type="secondary">v{t.revision} · {ENGINE_LABELS[t.settings.engine]}</Typography.Text>
               </div>
             </List.Item>} />
           {loaded && <>
@@ -283,7 +283,7 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
       </Card>
 
       <div className="tts-text-column">
-        <Card title="文本与试听" size="small" extra={<Tag>{settings.engine === 'stepfun' ? 'StepAudio 2.5' : 'Windows SAPI'}</Tag>}>
+        <Card title="文本与试听" size="small" extra={<Tag>{ENGINE_LABELS[settings.engine]}</Tag>}>
           <Form layout="vertical">
             <Form.Item label="朗读文本" help={`${Array.from(text).length} / 1,000 字符`} validateStatus={Array.from(text).length > 1000 ? 'error' : undefined}>
               <Input.TextArea aria-label="TTS 朗读文本" value={text} rows={7} onChange={e => { setText(e.target.value); setDirty(true); setVoiceConsent(false); }} />
@@ -292,11 +292,19 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
             {(error || preview.error || capability.error) && <Alert showIcon type="error" role="alert" message={error || errorText(preview.error || capability.error)} />}
             {notice && <Alert showIcon type="info" role="status" message={notice} />}
             {draftError && <Typography.Paragraph type="danger" role="alert">{draftError}</Typography.Paragraph>}
-            <Flex gap={8} wrap className="tts-generate-actions">
-              <Button type="primary" icon={<PlayCircleOutlined />} loading={generate.isPending} disabled={!!draftError || running || !cap?.runtime_ready || !cap.media_ready || (settings.engine === 'stepfun' && !cap.credentials_ready) || (!!settings.pitch_semitones && !cap.pitch_available)} onClick={() => generate.mutate()}>生成试听</Button>
-              <Button disabled={!running || pending} onClick={() => action.mutate(() => api.cancelTtsPreview(jobID))}>取消生成</Button>
-              <Button icon={<ReloadOutlined />} onClick={() => { void capability.refetch(); void templates.refetch(); void previews.refetch(); }}>刷新运行条件</Button>
-            </Flex>
+            {(() => {
+              const previewBlockReason = draftError
+                || (running ? '正在生成试听，请稍候或先取消' : '')
+                || (!cap?.runtime_ready ? 'TTS 运行环境尚未就绪' : '')
+                || (!cap?.media_ready ? '音频处理环境（FFmpeg）未就绪' : '')
+                || (settings.engine !== 'sapi' && !!settings.token_env && !cap?.credentials_ready ? `缺少环境变量凭证 ${settings.token_env}` : '')
+                || (!!settings.pitch_semitones && !cap?.pitch_available ? '当前环境不支持移调，请将移调归零' : '');
+              return <Flex gap={8} wrap className="tts-generate-actions">
+                <Tooltip title={previewBlockReason || undefined}><span><Button type="primary" icon={<PlayCircleOutlined />} loading={generate.isPending} disabled={Boolean(previewBlockReason)} onClick={() => generate.mutate()}>生成试听</Button></span></Tooltip>
+                <Button disabled={!running || pending} onClick={() => action.mutate(() => api.cancelTtsPreview(jobID))}>取消生成</Button>
+                <Button icon={<ReloadOutlined />} onClick={() => { void capability.refetch(); void templates.refetch(); void previews.refetch(); }}>刷新运行条件</Button>
+              </Flex>;
+            })()}
           </Form>
           <div className="tts-player-panel">
             {result && <Flex gap={8} wrap><Tag color={result.status === 'failed' ? 'error' : result.status === 'succeeded' ? 'success' : 'processing'}>{stateLabels[result.status]}</Tag>
@@ -328,16 +336,22 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
 
       <Card title="声音控制台" size="small" className="tts-controls">
         <Form layout="vertical">
-          <Form.Item label="TTS 引擎"><Segmented block aria-label="TTS 引擎" value={settings.engine} options={[{ value: 'stepfun', label: 'StepFun 云端' }, { value: 'sapi', label: 'Windows SAPI' }]}
-            onChange={v => { const next: TtsSettings = v === 'stepfun' ? { ...DEFAULT_TTS_SETTINGS } : { engine: 'sapi', voice: cap?.sapi_voices[0] ?? '', language: 'zh', speed: 1, volume: 1, pitch_semitones: 0, sapi_rate: 0, instruction: '' };
+          <Form.Item label="TTS 引擎"><Segmented block aria-label="TTS 引擎" value={settings.engine} options={Object.entries(ENGINE_LABELS).map(([value, label]) => ({ value, label }))}
+            onChange={v => { const next: TtsSettings = v === 'stepfun' ? { ...DEFAULT_TTS_SETTINGS } : v === 'openai'
+              ? { ...DEFAULT_TTS_SETTINGS, engine: 'openai', endpoint: '', model: '', voice: '', token_env: '' }
+              : v === 'http-get'
+              ? { ...DEFAULT_TTS_SETTINGS, engine: 'http-get', endpoint: 'https://api.milorapart.top/apis/mbAIsc', model: '', voice: 'default', token_env: '' }
+              : { engine: 'sapi', voice: cap?.sapi_voices[0] ?? '', language: 'zh', speed: 1, volume: 1, pitch_semitones: 0, sapi_rate: 0, instruction: '' };
               setSettings(next); setMood(0); setCustom(''); setDirty(true); setVoiceConsent(false); }} /></Form.Item>
-          <Form.Item label="音色"><ValueSelect<string> aria-label="TTS 音色" style={{ width: '100%' }} value={settings.voice || undefined} options={voices} onChange={voice => edit({ voice })} /></Form.Item>
+          <Form.Item label="音色">{settings.engine === 'openai' ? <Input aria-label="音色 ID" value={settings.voice} onChange={e => edit({ voice: e.target.value })} /> : settings.engine === 'http-get' ? <Input readOnly value="服务默认音色" /> : <ValueSelect<string> aria-label="TTS 音色" style={{ width: '100%' }} value={settings.voice || undefined} options={voices} onChange={voice => edit({ voice })} />}</Form.Item>
           {cap?.message && <Alert showIcon type="warning" message={cap.message} />}
-          {settings.engine === 'stepfun' && <>
+          {settings.engine !== 'sapi' && <>
+            {settings.engine === 'openai' && <Form.Item label="模型 ID"><Input value={settings.model} onChange={e => edit({ model: e.target.value })} /></Form.Item>}
+            {settings.engine === 'http-get' && <Typography.Text type="secondary">预填曼波服务。接口接收 text、format=wav，返回 WAV 或同源音频链接。</Typography.Text>}
             <Form.Item label="API 地址"><Input aria-label="TTS API 地址" value={settings.endpoint} onChange={e => edit({ endpoint: e.target.value })} /></Form.Item>
-            <Form.Item label="凭证环境变量" help={cap?.credentials_ready ? '已配置凭证' : '启动环境尚未配置此变量；仍可保存模板。'}>
+            <Form.Item label="凭证环境变量" help={settings.engine !== 'stepfun' && !settings.token_env ? '无需鉴权可留空' : cap?.credentials_ready ? '已配置凭证' : '启动环境尚未配置此变量；仍可保存模板。'}>
               <Input aria-label="TTS 凭证变量" value={settings.token_env} onChange={e => edit({ token_env: e.target.value })} /></Form.Item>
-            <Form.Item label="语言"><ValueSelect<TtsSettings['language']> aria-label="TTS 语言" style={{ width: '100%' }} value={settings.language} onChange={language => edit({ language })} options={[{ value: 'zh', label: '中文' }, { value: 'en', label: '英语' }, { value: 'ja', label: '日语（预览）' }, { value: 'ko', label: '韩语（预览）' }, { value: 'fr', label: '法语（预览）' }, { value: 'es', label: '西班牙语（预览）' }]} /></Form.Item>
+            {settings.engine === 'stepfun' && <Form.Item label="语言"><ValueSelect<TtsSettings['language']> aria-label="TTS 语言" style={{ width: '100%' }} value={settings.language} onChange={language => edit({ language })} options={[{ value: 'zh', label: '中文' }, { value: 'en', label: '英语' }, { value: 'ja', label: '日语（预览）' }, { value: 'ko', label: '韩语（预览）' }, { value: 'fr', label: '法语（预览）' }, { value: 'es', label: '西班牙语（预览）' }]} /></Form.Item>}
           </>}
           <div className="tts-fader-bank">
             <Fader label="语速" vertical={!!screens.lg} value={settings.engine === 'sapi' ? settings.sapi_rate : settings.speed} min={settings.engine === 'sapi' ? -10 : .5} max={settings.engine === 'sapi' ? 10 : 2} step={settings.engine === 'sapi' ? 1 : .05} reset={settings.engine === 'sapi' ? 0 : 1} suffix={settings.engine === 'sapi' ? 'SAPI 等级' : '倍速'} onChange={v => edit(settings.engine === 'sapi' ? { sapi_rate: v } : { speed: v })} />
@@ -354,9 +368,9 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
               <Slider aria-label={band.label} ariaLabelForHandle={band.label} min={-12} max={12} step={1} value={settings[band.key] ?? 0} onChange={value => edit({ [band.key]: value })} />
             </div>)}</Flex>
           </Form.Item>
-          <Form.Item label="语气预设"><ValueSelect<number> aria-label="TTS 语气" disabled={settings.engine === 'sapi'} value={mood} style={{ width: '100%' }} options={TTS_MOODS.map((m, i) => ({ value: i, label: m.label }))} onChange={v => { setMood(v); edit({ instruction: ttsInstruction(v, custom) }); }} /></Form.Item>
-          <Form.Item label="自定义表达指令" help={settings.engine === 'sapi' ? 'SAPI 不支持模型语气控制' : '语气由模型理解，效果以试听为准。'}>
-            <Input.TextArea aria-label="TTS 自定义表达指令" rows={3} disabled={settings.engine === 'sapi'} value={custom} onChange={e => { setCustom(e.target.value); edit({ instruction: ttsInstruction(mood, e.target.value) }); }} /></Form.Item>
+          <Form.Item label="语气预设"><ValueSelect<number> aria-label="TTS 语气" disabled={settings.engine === 'sapi' || settings.engine === 'http-get'} value={mood} style={{ width: '100%' }} options={TTS_MOODS.map((m, i) => ({ value: i, label: m.label }))} onChange={v => { setMood(v); edit({ instruction: ttsInstruction(v, custom) }); }} /></Form.Item>
+          <Form.Item label="自定义表达指令" help={settings.engine === 'sapi' || settings.engine === 'http-get' ? '此协议不支持表达指令' : '语气由模型理解，效果以试听为准。'}>
+            <Input.TextArea aria-label="TTS 自定义表达指令" rows={3} disabled={settings.engine === 'sapi' || settings.engine === 'http-get'} value={custom} onChange={e => { setCustom(e.target.value); edit({ instruction: ttsInstruction(mood, e.target.value) }); }} /></Form.Item>
           {settings.engine === 'stepfun' && <><Typography.Text type="secondary">实际发送的 instruction · {Array.from(settings.instruction).length}/200</Typography.Text>
             <pre className="tts-instruction-preview">{settings.instruction || '中性朗读（无额外指令）'}</pre></>}
         </Form>

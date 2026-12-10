@@ -262,4 +262,26 @@ test('an inactive dock does not expand the shell for a script route', async () =
     container.remove();
   }
 });
+
+test('vac:open-properties-dock expands properties module and exits script focus', async () => {
+  const { act } = await import('react');
+  const calls = [];
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(createElement(EditorRightDock, dockProps(parseWorkspaceHash('#/editing/import'), {
+        onExpand: () => calls.push('expand'),
+      })));
+    });
+    await act(async () => { window.dispatchEvent(new window.Event('vac:open-properties-dock')); });
+    assert.ok(calls.includes('expand'));
+    const propSection = container.innerHTML.split('<section ').find((part) => part.includes('属性'));
+    assert.ok(propSection && /class="[^"]*\bis-open\b/.test(propSection), container.innerHTML);
+  } finally {
+    await act(async () => { root.unmount(); });
+    container.remove();
+  }
+});
 });

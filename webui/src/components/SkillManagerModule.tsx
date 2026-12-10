@@ -28,8 +28,8 @@ export function SkillManagerModule() {
   });
   const refresh = () => client.invalidateQueries({ queryKey: skillQueryKeys.skills });
   const action = useMutation({
-    mutationFn: (fn: () => Promise<unknown>) => fn(),
-    onSuccess: async () => { setNotice(''); workspace.markUnlocked(); await refresh(); if (selected) await client.invalidateQueries({ queryKey: [...skillQueryKeys.skills, selected] }); },
+    mutationFn: (fn: () => Promise<string | void | unknown>) => fn(),
+    onSuccess: async (result) => { setNotice(typeof result === 'string' ? result : ''); workspace.markUnlocked(); await refresh(); if (selected) await client.invalidateQueries({ queryKey: [...skillQueryKeys.skills, selected] }); },
     onError: (reason) => setNotice(errorText(reason))
   });
   const validate = useMutation({
@@ -45,8 +45,8 @@ export function SkillManagerModule() {
         导入、启停、查看正文和校验依赖都在设置里完成。项目默认 Skill 与禁用列表写在资源页的项目配置中。
       </Typography.Paragraph>
       {authError ? <ProtectedError error={authError} onRetry={() => { void skills.refetch(); void ffmpeg.refetch(); }} /> : null}
-      {notice && <Alert type={action.isError ? 'error' : 'info'} showIcon message={notice} />}
-      <Form layout="inline" onFinish={() => action.mutate(async () => { const pack = await skillApi.importSkill(path.trim()); setSelected(pack.id); setPath(''); setNotice(`已导入 ${pack.name}`); })}>
+      {notice && <Alert type={action.isError ? 'error' : 'success'} showIcon message={notice} closable onClose={() => setNotice('')} />}
+      <Form layout="inline" onFinish={() => action.mutate(async () => { const pack = await skillApi.importSkill(path.trim()); setSelected(pack.id); setPath(''); return `已导入 ${pack.name}`; })}>
         <Form.Item label="本地目录" style={{ flex: '1 1 280px' }}>
           <Input aria-label="Skill 目录" value={path} onChange={(event) => setPath(event.target.value)} placeholder="含 SKILL.md 与 skill.json 的目录" />
         </Form.Item>

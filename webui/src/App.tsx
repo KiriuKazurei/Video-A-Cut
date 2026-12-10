@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Badge, Button, ConfigProvider, Drawer, Grid, Layout, Menu, Select, Space, Tooltip, Typography, theme } from 'antd';
+import { Alert, Button, ConfigProvider, Drawer, Grid, Layout, Menu, Typography, theme } from 'antd';
 import {
-  AppstoreOutlined, ExportOutlined, FileSearchOutlined, FileTextOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
-  CompassOutlined, HighlightOutlined, PlaySquareOutlined, QuestionCircleOutlined, ReloadOutlined, SettingOutlined, SoundOutlined
+  AppstoreOutlined, ExportOutlined, FileTextOutlined, FolderOpenOutlined, MenuFoldOutlined, MenuUnfoldOutlined,
+  HighlightOutlined, PlaySquareOutlined, SettingOutlined, SoundOutlined
 } from '@ant-design/icons';
 import { api, ingestApi } from './api';
 import type { CreateTask, WorkflowRun } from './types';
@@ -97,6 +97,15 @@ export default function App() {
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const useSidebar = screens.xl;
+
+  // 断点切换回桌面宽屏时自动关闭窄屏抽屉，避免与侧栏并存
+  useEffect(() => {
+    if (useSidebar) {
+      setLeftDrawerOpen(false);
+      setRightDrawerOpen(false);
+    }
+  }, [useSidebar]);
 
   // Keep the center stage usable when the property dock is wide.
   useEffect(() => {
@@ -115,30 +124,35 @@ export default function App() {
   const { route, navigate } = useWorkspaceRoute();
   const { workspace } = route;
   const workspaceState = projectWorkspace.session?.document?.workspace;
-  const restored = useRef(false);
+  const restoredSession = useRef('');
   useEffect(() => {
-    if (restored.current) return; restored.current = true;
+    const sid = projectWorkspace.session?.id;
+    if (!sid || !projectWorkspace.session?.document || restoredSession.current === sid) return;
+    restoredSession.current = sid;
     const next = workspaceState?.workspace;
     const hashWorkspace = window.location.hash.replace(/^#\/?/, '').split('?')[0]?.split('/')[0];
     // An explicit workspace link wins over the AVP's last active workspace.
-    if (!hashWorkspace && projectWorkspace.session?.document) {
+    if (!hashWorkspace) {
       navigate({ workspace: typeof next === 'string' && WORKSPACES.some(item => item.id === next) ? next as WorkspaceId : 'resources' });
     }
     if (typeof workspaceState?.left_width === 'number') setLeftWidth(Math.min(420, Math.max(200, workspaceState.left_width)));
     if (typeof workspaceState?.right_width === 'number') setRightWidth(Math.min(720, Math.max(240, workspaceState.right_width)));
     setLeftCollapsed(workspaceState?.left_collapsed === true); setRightCollapsed(workspaceState?.right_collapsed === true);
-  }, []);
+  }, [projectWorkspace.session?.id, projectWorkspace.session?.document, workspaceState, navigate, setLeftWidth, setRightWidth]);
   useEffect(() => projectWorkspace.registerEditor('workspace-state', { dirty: false, flush: async () => {} }), []);
   useEffect(() => {
-    if (!projectWorkspace.session?.document || !restored.current) return;
+    if (!projectWorkspace.session?.document || restoredSession.current !== projectWorkspace.session.id) return;
     return projectWorkspace.registerEditor('workspace-state', { dirty: JSON.stringify([workspaceState?.workspace, workspaceState?.selected_resource ?? '', workspaceState?.left_width, workspaceState?.right_width, workspaceState?.left_collapsed ?? false, workspaceState?.right_collapsed ?? false]) !== JSON.stringify([workspace, projectWorkspace.selectedId, leftSiderWidth, rightSiderWidth, leftCollapsed, rightCollapsed]), flush: async () => { await projectWorkspace.setWorkspaceState({ workspace, selected_resource: projectWorkspace.selectedId, left_width: leftSiderWidth, right_width: rightSiderWidth, left_collapsed: leftCollapsed, right_collapsed: rightCollapsed }); } });
   }, [workspace, projectWorkspace.selectedId, leftSiderWidth, rightSiderWidth, leftCollapsed, rightCollapsed, workspaceState]);
 
+
+  const showHeader = Boolean(projectWorkspace.session?.document) || workspace === 'settings' || workspace === 'templates';
 
   // 顶栏分段滑块：量出选中项（或选中的「…」）相对页签组的 left/width，写成 CSS 变量。
   // 滑块是 .app-nav.seg-nav::before。首次定位不动画，之后才打开位移动效。
   const navWrapRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!showHeader) return;
     const wrap = navWrapRef.current;
     const nav = wrap?.querySelector<HTMLElement>('.app-nav');
     if (!wrap || !nav) return;
@@ -170,7 +184,7 @@ export default function App() {
     mutate.observe(nav, { subtree: true, attributes: true, attributeFilter: ['class', 'style'], childList: true });
     void document.fonts?.ready.then(measure);
     return () => { resize.disconnect(); mutate.disconnect(); };
-  }, []);
+  }, [showHeader]);
 
   // Phase 4: 全局键盘快捷键与帮助面板
   const [isShortcutsHelpOpen, setIsShortcutsHelpOpen] = useState(false);
@@ -181,7 +195,8 @@ export default function App() {
     route,
     navigate,
     onOpenHelp: () => setIsShortcutsHelpOpen((prev) => !prev),
-    isHelpOpen: isShortcutsHelpOpen
+    isHelpOpen: isShortcutsHelpOpen,
+    canNavigateWorkspace: (id) => Boolean(projectWorkspace.session?.document) || id === 'templates' || id === 'settings'
   });
   
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -286,10 +301,10 @@ export default function App() {
   
 
   // 响应式策略：lg 及以下使用抽屉，xl 及以上使用侧栏
-  const useSidebar = screens.xl;
   const independentWorkspace = workspace === 'settings' || workspace === 'tts' || workspace === 'draw' || workspace === 'templates';
   const showLeftSider = useSidebar && !independentWorkspace;
   const showRightSider = useSidebar && !independentWorkspace && workspace !== 'editing' && workspace !== 'script';
+  const showScriptSider = useSidebar && (workspace === 'editing' || workspace === 'script');
 
   // 侧栏内容
   const leftSiderContent = (
@@ -312,7 +327,7 @@ export default function App() {
     <PipelineContext.Provider value={{ stages: pipeline.stages, goTo }}>
     <Layout className="app-shell">
       <a className="skip-link" href="#main">跳至主要内容</a>
-      <ProjectMenuBar navigate={value => navigate({ workspace: value })} toggleLeft={() => setLeftCollapsed(v => !v)} toggleRight={() => setRightCollapsed(v => !v)} resetLayout={() => { resetLeftWidth(); resetRightWidth(); setLeftCollapsed(false); setRightCollapsed(false); }} refresh={() => { void projectWorkspace.refresh(); void refreshSnapshot(queryClient, watchedTaskId); }} shortcuts={() => setIsShortcutsHelpOpen(true)} tour={() => { navigate({ workspace: 'resources' }); setTourOpen(true); }} />
+      <ProjectMenuBar navigate={value => navigate({ workspace: value })} toggleLeft={() => (useSidebar ? setLeftCollapsed(v => !v) : setLeftDrawerOpen(v => !v))} toggleRight={() => (useSidebar ? setRightCollapsed(v => !v) : setRightDrawerOpen(v => !v))} resetLayout={() => { resetLeftWidth(); resetRightWidth(); setLeftCollapsed(false); setRightCollapsed(false); }} refresh={() => { void projectWorkspace.refresh(); void refreshSnapshot(queryClient, watchedTaskId); }} shortcuts={() => setIsShortcutsHelpOpen(true)} tour={() => { navigate({ workspace: 'resources' }); setTourOpen(true); }} />
       {projectWorkspace.error && projectWorkspace.session?.document && <Alert type="error" showIcon message={projectWorkspace.error} />}
       {!projectWorkspace.session?.document && workspace !== 'settings' && workspace !== 'templates' ? <ProjectHome onOpenTemplates={() => navigate({ workspace: 'templates' })} /> : <>
       
@@ -333,7 +348,7 @@ export default function App() {
               key: item.id,
               icon: WORKSPACE_ICONS[item.id],
               title: item.description,
-              disabled: !projectWorkspace.session?.document && item.id !== 'resources' && item.id !== 'templates',
+              disabled: !projectWorkspace.session?.document && item.id !== 'templates',
               label: <span data-workspace={item.id} aria-current={current ? 'page' : undefined}>{item.label}</span>
             }; })}
           />
@@ -364,7 +379,7 @@ export default function App() {
         </div>
       </Layout.Header>
 
-      <Layout hasSider={Boolean(showLeftSider || showRightSider || workspace==='editing' || workspace==='script')} className={`workspace workspace-${workspace}`} style={{ '--vac-sider-border': siderBorder } as React.CSSProperties}>
+      <Layout hasSider={Boolean(showLeftSider || showRightSider || showScriptSider)} className={`workspace workspace-${workspace}`} style={{ '--vac-sider-border': siderBorder } as React.CSSProperties}>
         {/* 左侧栏：xl 及以上显示，lg 及以下折叠，Phase 3 支持宽度拖拽 */}
         {showLeftSider && (
           <Layout.Sider 
@@ -383,14 +398,28 @@ export default function App() {
               className={`sider-resizer sider-resizer-left ${isLeftDragging ? 'is-dragging' : ''}`}
               onMouseDown={startLeftDrag}
               onDoubleClick={resetLeftWidth}
-              title="左右拖拽调整项目面板宽度，双击重置 (260px)"
+              title="左右拖拽调整项目面板宽度，方向键微调，双击重置 (260px)"
               role="separator"
+              aria-orientation="vertical"
               aria-label="左侧栏宽度调整手柄"
+              aria-valuemin={200}
+              aria-valuemax={420}
+              aria-valuenow={leftSiderWidth}
+              tabIndex={0}
+              onKeyDown={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  event.preventDefault();
+                  setLeftWidth(Math.max(200, Math.min(420, leftSiderWidth + (event.key === 'ArrowRight' ? 24 : -24))));
+                }
+              }}
             />
           </Layout.Sider>
         )}
         
-        <Layout.Content id="main" className="stage-main" aria-label={`${current.label}工作区`}>
+        <Layout.Content id="main" tabIndex={-1} className="stage-main" aria-label={`${current.label}工作区`}>
+          {(workspace === 'resources' || workspace === 'editing' || workspace === 'script' || workspace === 'draw' || workspace === 'templates') && (
+            <h1 className="sr-only">{current.label}</h1>
+          )}
           {workspace !== 'resources' && workspace!=='editing' && workspace !== 'script' && workspace !== 'draw' && workspace !== 'templates' && workspace !== 'settings' && <ContextBar
             route={route}
             assetId={workspace === 'tts' ? undefined : selected?.asset_id}
@@ -460,16 +489,22 @@ export default function App() {
           </WorkspacePage>
         </Layout.Content>
         
-        <Layout.Sider theme="light" width={rightSiderWidth} collapsed={rightCollapsed} collapsedWidth={36} trigger={null}
-          className={`dock dock-right script-editor-sider${rightCollapsed ? ' is-strip-collapsed' : ''}${isRightDragging ? ' is-dragging-resize' : ''}`}
-          style={{display: workspace === 'editing' || workspace === 'script' ? undefined : 'none', borderInlineStart:siderBorder}}
-          aria-label="脚本工作台侧栏">
-          <div className="sider-resizer sider-resizer-right" onMouseDown={startRightDrag} onDoubleClick={resetRightWidth}
-            role="separator" aria-orientation="vertical" aria-label="脚本侧栏宽度" aria-valuemin={240} aria-valuemax={720} aria-valuenow={rightSiderWidth}
-            tabIndex={0} onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();setRightWidth(Math.max(240,Math.min(720,rightSiderWidth+(event.key==='ArrowLeft'?24:-24))));}}}
-            title="拖动调整宽度，方向键微调，双击重置" />
-          <EditorRightDock navigate={navigate} active={workspace==='editing'||workspace==='script'} route={route} assetId={selected?.asset_id} stripOnly={rightCollapsed} onExpand={()=>setRightCollapsed(false)} onCollapse={()=>setRightCollapsed(true)}/>
-        </Layout.Sider>
+        {useSidebar && (
+          <Layout.Sider theme="light" width={rightSiderWidth} collapsed={rightCollapsed} collapsedWidth={36} trigger={null}
+            className={`dock dock-right script-editor-sider${rightCollapsed ? ' is-strip-collapsed' : ''}${isRightDragging ? ' is-dragging-resize' : ''}`}
+            style={{display: workspace === 'editing' || workspace === 'script' ? undefined : 'none', borderInlineStart:siderBorder}}
+            aria-label="脚本工作台侧栏">
+            {!rightCollapsed && (
+              <div className="sider-resizer sider-resizer-right" onMouseDown={startRightDrag} onDoubleClick={resetRightWidth}
+                role="separator" aria-orientation="vertical" aria-label="脚本侧栏宽度" aria-valuemin={240} aria-valuemax={720} aria-valuenow={rightSiderWidth}
+                tabIndex={0} onKeyDown={event=>{if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();setRightWidth(Math.max(240,Math.min(720,rightSiderWidth+(event.key==='ArrowLeft'?24:-24))));}}}
+                title="拖动调整宽度，方向键微调，双击重置" />
+            )}
+            <ConfigProvider theme={siderTheme}>
+              <EditorRightDock navigate={navigate} active={workspace==='editing'||workspace==='script'} route={route} assetId={selected?.asset_id} stripOnly={rightCollapsed} onExpand={()=>setRightCollapsed(false)} onCollapse={()=>setRightCollapsed(true)}/>
+            </ConfigProvider>
+          </Layout.Sider>
+        )}
         {/* 右侧栏：xl 及以上显示，lg 及以下折叠，Phase 3 支持宽度拖拽 */}
         {showRightSider && (
           <Layout.Sider 
@@ -487,43 +522,60 @@ export default function App() {
               className={`sider-resizer sider-resizer-right ${isRightDragging ? 'is-dragging' : ''}`}
               onMouseDown={startRightDrag}
               onDoubleClick={resetRightWidth}
-              title="左右拖拽调整侧栏宽度（上限约 480px，为时间线留空），双击重置 (360px)"
+              title="左右拖拽调整侧栏宽度（上限 720px，为时间线留空），方向键微调，双击重置 (360px)"
               role="separator"
+              aria-orientation="vertical"
               aria-label="右侧栏宽度调整手柄"
+              aria-valuemin={240}
+              aria-valuemax={720}
+              aria-valuenow={rightSiderWidth}
+              tabIndex={0}
+              onKeyDown={event => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                  event.preventDefault();
+                  setRightWidth(Math.max(240, Math.min(720, rightSiderWidth + (event.key === 'ArrowLeft' ? 24 : -24))));
+                }
+              }}
             />
             {rightSiderContent}
           </Layout.Sider>
         )}
       </Layout>
 
-      {/* 移动端抽屉 */}
-      <Drawer
-        title="项目面板"
-        placement="left"
-        open={leftDrawerOpen && !independentWorkspace}
-        onClose={() => setLeftDrawerOpen(false)}
-        width={280}
-      >
-        {leftSiderContent}
-      </Drawer>
-      
-      <Drawer
-        title={workspace==='editing'?'编辑器面板':'属性面板'}
-        placement="right"
-        open={rightDrawerOpen && !independentWorkspace}
-        onClose={() => setRightDrawerOpen(false)}
-        width={320}
-      >
-        {workspace==='editing'
-          ? <ConfigProvider theme={siderTheme}><EditorRightDock navigate={navigate} active route={route} assetId={selected?.asset_id} stripOnly={false} onCollapse={()=>setRightDrawerOpen(false)}/></ConfigProvider>
-          : rightSiderContent}
-      </Drawer>
+      {/* 移动端抽屉：仅在非侧栏断点渲染，避免与桌面 EditorRightDock 产生双实例 */}
+      {!useSidebar && !independentWorkspace && (
+        <>
+          <Drawer
+            title="项目面板"
+            placement="left"
+            open={leftDrawerOpen}
+            onClose={() => setLeftDrawerOpen(false)}
+            width={280}
+          >
+            {leftSiderContent}
+          </Drawer>
+          
+          <Drawer
+            title={workspace==='editing' || workspace==='script' ? '编辑器面板' : '属性面板'}
+            placement="right"
+            open={rightDrawerOpen}
+            onClose={() => setRightDrawerOpen(false)}
+            width={340}
+          >
+            {workspace==='editing' || workspace==='script'
+              ? <ConfigProvider theme={siderTheme}><EditorRightDock navigate={navigate} active={rightDrawerOpen} route={route} assetId={selected?.asset_id} stripOnly={false} onCollapse={()=>setRightDrawerOpen(false)}/></ConfigProvider>
+              : rightSiderContent}
+          </Drawer>
+        </>
+      )}
 
       </>}
 
       <Layout.Footer className="app-footer">
         <Typography.Text type="secondary" className="app-footer-meta">
-          {!projectWorkspace.session?.document ? '未打开工程' : workspace === 'tts' ? '独立文本试听 · TTS' : `${selected ? `当前资产 ${selected.asset_id}` : '未选择资产'} · ${current.label}`}
+          {!projectWorkspace.session?.document
+            ? '未打开工程'
+            : `${projectWorkspace.session.document.project.name}${projectWorkspace.session.dirty || projectWorkspace.localDirty ? '（未保存）' : ''} · ${workspace === 'tts' ? '独立文本试听 · TTS' : `${selected ? `当前资产 ${selected.asset_id}` : '未选择资产'} · ${current.label}`}`}
         </Typography.Text>
         <DesktopServiceStatus />
       </Layout.Footer>

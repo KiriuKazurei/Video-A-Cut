@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Button, Card, Checkbox, Flex, Form, Input, InputNumber, List, Radio, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Flex, Form, Input, InputNumber, List, Popconfirm, Radio, Space, Tag, Typography } from 'antd';
 import { skillApi } from '../skillApi';
 import { api } from '../api';
 import { useSequenceEditor } from '../sequenceEditor';
@@ -309,7 +309,9 @@ export function SkillRunModule({ navigate, active = true }: { navigate: (state: 
         {context.data && <Typography.Text type="secondary">冻结 Skill {context.data.skill.name} · 媒体 {context.data.media.length} · 工具 {context.data.tools.join('、')}</Typography.Text>}
         <Space wrap>
           <Button disabled={run.data.state !== 'waiting_human' || run.data.reason === 'plan_confirmation' || busy} onClick={() => action.mutate(() => skillApi.action(runId, 'resume', run.data!.version))}>恢复执行</Button>
-          <Button danger loading={cancelling} disabled={terminal || action.isPending || cancelling} onClick={() => cancelRun.mutate({ project: projectId, run: runId, key: currentRunKey, controller: abortRef.current ?? undefined })}>取消运行</Button>
+          <Popconfirm title="确认取消本次 Skill 运行？" description="取消为终态，已消耗的步骤与抽帧预算不会退还。" okText="确认取消" cancelText="保留运行" disabled={terminal || action.isPending || cancelling} onConfirm={() => cancelRun.mutate({ project: projectId, run: runId, key: currentRunKey, controller: abortRef.current ?? undefined })}>
+            <Button danger loading={cancelling} disabled={terminal || action.isPending || cancelling}>取消运行</Button>
+          </Popconfirm>
           {run.data.execution_mode === 'builtin_api'
             ? <Button type="primary" loading={executing} disabled={terminal || busy} onClick={() => {
               abortRef.current?.abort(); const controller = new AbortController(); abortRef.current = controller;

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, deliveryFileURL, deliveryZipURL, ApiError } from '../api';
 import { invalidateDeliveryFiles } from '../queryRefresh';
 import type { Asset, DeliveryFile } from '../types';
-import { Alert, Button, Card, Empty, Flex, Form, Input, List, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Flex, Form, Input, List, Popconfirm, Skeleton, Space, Tag, Typography } from 'antd';
 import { AudioOutlined, DownloadOutlined, FileImageOutlined, FileOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { ValueSelect } from './ui';
 
@@ -32,6 +32,7 @@ export function filePreview(assetID: string, file: DeliveryFile) {
 /** 导入页：从 delivery_root 内相对目录导入 CLI 交付包（API-42），不是文件上传。 */
 export function DeliveryImport({ onImported }: { onImported: (assetId: string) => void }) {
   const queryClient = useQueryClient();
+  const { message } = App.useApp();
   const [assetID, setAssetID] = useState('');
   const [packageDir, setPackageDir] = useState('');
   const imported = useMutation({
@@ -42,6 +43,7 @@ export function DeliveryImport({ onImported }: { onImported: (assetId: string) =
       void queryClient.invalidateQueries({ queryKey: ['assets'] });
       void queryClient.invalidateQueries({ queryKey: ['audit'] });
       void invalidateDeliveryFiles(queryClient, created.asset_id);
+      void message.success(`已导入交付包：${created.asset_id}`);
       onImported(created.asset_id);
     }
   });
@@ -70,6 +72,7 @@ export function DeliveryPanel({ asset, files, selectedFile, onSelectFile }: {
   onSelectFile: (key: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const { message } = App.useApp();
 
   const reopened = useMutation({
     mutationFn: (id: string) => api.reopenAsset(id),
@@ -78,6 +81,7 @@ export function DeliveryPanel({ asset, files, selectedFile, onSelectFile }: {
         previous?.map((item) => item.asset_id === updated.asset_id ? updated : item));
       void invalidateDeliveryFiles(queryClient, updated.asset_id);
       void queryClient.invalidateQueries({ queryKey: ['audit'] });
+      void message.success('资产已重开为新一轮素材（已入库）');
     }
   });
 
@@ -89,7 +93,7 @@ export function DeliveryPanel({ asset, files, selectedFile, onSelectFile }: {
       extra={files.data && <Tag>{files.data.length} 个文件</Tag>}>
       {!asset && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择资产后可查看已登记的媒体和交付文件。" />}
       {asset && <Flex vertical gap={12} className="delivery-files">
-        {files.isPending && !files.data && <Typography.Text type="secondary">正在读取产物…</Typography.Text>}
+        {files.isPending && !files.data && <Skeleton active paragraph={{ rows: 3 }} />}
         {files.isError && <Alert type="error" showIcon role="alert" message={`产物读取失败：${errorText(files.error)}`}
           action={<Button size="small" onClick={() => void files.refetch()}>重试</Button>} />}
         {files.isSuccess && files.data.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此资产尚无已登记产物。完成内容流程或在「导入」页导入交付包后会出现在这里。" />}
@@ -101,8 +105,11 @@ export function DeliveryPanel({ asset, files, selectedFile, onSelectFile }: {
               : '可下载单文件或 ZIP。可播放预览生成后会出现在列表中。'} />
           <Space wrap className="delivery-actions">
             <Button type="primary" icon={<DownloadOutlined />} href={deliveryZipURL(asset.asset_id)}>下载资产交付 ZIP</Button>
-            {asset.status === 'exported' && <Button disabled={reopened.isPending} aria-describedby="reopen-hint" onClick={() => reopened.mutate(asset.asset_id)}>
-              {reopened.isPending ? '正在重开…' : '重开为新一轮素材'}</Button>}
+            {asset.status === 'exported' && <Popconfirm title="确认重开为新一轮素材？" description="资产状态将改回「已入库」，治理设置保持不变。" okText="确认重开" cancelText="取消" onConfirm={() => reopened.mutate(asset.asset_id)}>
+              <Button disabled={reopened.isPending} loading={reopened.isPending} aria-describedby="reopen-hint">
+                {reopened.isPending ? '正在重开…' : '重开为新一轮素材'}
+              </Button>
+            </Popconfirm>}
           </Space>
           {asset.status === 'exported' && <Typography.Text type="secondary" id="reopen-hint">
             重开会以当前导出包作为新的源素材，把资产状态改回“已入库”，治理设置保持不变；资产上有进行中的任务时服务端会拒绝。</Typography.Text>}

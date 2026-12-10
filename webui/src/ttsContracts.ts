@@ -1,5 +1,5 @@
 export interface TtsSettings {
-  engine: 'sapi' | 'stepfun';
+  engine: 'sapi' | 'stepfun' | 'openai' | 'http-get';
   endpoint?: string;
   model?: string;
   token_env?: string;
@@ -35,6 +35,7 @@ export const DEFAULT_TTS_SETTINGS: TtsSettings = {
   token_env: 'VAC_TTS_TOKEN', voice: 'vibrant-youth', language: 'zh',
   speed: 1, volume: 1, pitch_semitones: 0, sapi_rate: 0, instruction: ''
 };
+export const ENGINE_LABELS = { sapi: 'Windows SAPI', stepfun: 'StepFun 云端', openai: 'OpenAI 兼容', 'http-get': 'HTTP GET' };
 export const TTS_MOODS = [
   { label: '中性', instruction: '' },
   { label: '温柔', instruction: '温柔、亲切的语气，表达自然。' },
@@ -58,6 +59,8 @@ export function ttsDraftError(text: string, s: TtsSettings, requireText = true):
   if ((requireText && !text.trim()) || Array.from(text).length > 1000 || text.includes('\0')) return '文本须为 1–1,000 字符';
   if (Array.from(s.instruction).length > 200) return '合并后的表达指令超过 200 字符';
   if ([s.low_gain_db ?? 0, s.mid_gain_db ?? 0, s.high_gain_db ?? 0].some(v => !Number.isFinite(v) || v < -12 || v > 12)) return '频段增益须在 -12～12 dB 内';
+  if (s.engine !== 'sapi' && !s.endpoint?.trim()) return '请填写服务地址';
+  if (s.engine === 'openai' && !s.model?.trim()) return '请填写模型 ID';
   if (!s.voice.trim()) return '请选择音色';
   if (s.engine === 'stepfun' && (!s.endpoint?.trim() || !s.token_env?.trim())) return '请填写服务地址和凭证变量';
   return '';
