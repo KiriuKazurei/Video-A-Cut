@@ -22,6 +22,10 @@ type skillResourceArgs struct {
 type skillRunIDArgs struct {
 	RunID string `json:"run_id"`
 }
+type skillRunListArgs struct {
+	ProjectID string `json:"project_id,omitempty"`
+	State     string `json:"state,omitempty"`
+}
 type skillClaimArgs struct {
 	RunID   string `json:"run_id"`
 	Version int    `json:"expected_version"`
@@ -159,6 +163,34 @@ func registerSkillTools(server *mcp.Server, svc *service.Service) {
 		v, e := svc.ProjectAgentView(ctx, a.ID, ctx.Value(identityKey{}).(Agent).Role)
 		return nil, v, e
 	})
+	mcp.AddTool(server, &mcp.Tool{Name: "skill_runs.list", Description: "List external_mcp Skill runs owned by this Agent or currently claimable in the open project. Optional filters: project_id, state."}, func(ctx context.Context, _ *mcp.CallToolRequest, a skillRunListArgs) (*mcp.CallToolResult, map[string]any, error) {
+		v, e := svc.ListAgentSkillRuns(ctx, mcpSkillActor(ctx), ctx.Value(identityKey{}).(Agent).Role, a.ProjectID, a.State)
+		if e != nil {
+			return nil, nil, toolError(e)
+		}
+		return nil, map[string]any{"runs": v}, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "tts.capabilities", Description: "Inspect available local/cloud TTS engines, SAPI voices, StepFun voices and readiness without exposing secret values."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, service.TTSCapabilities, error) {
+		v, e := svc.TTSCapabilities(ctx, "")
+		if e != nil {
+			return nil, service.TTSCapabilities{}, toolError(e)
+		}
+		return nil, v, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "tts.templates", Description: "List saved TTS voice templates (template_id, revision, name, settings) usable with scripts.voice."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		v, e := svc.ListTTSTemplates(ctx)
+		if e != nil {
+			return nil, nil, toolError(e)
+		}
+		return nil, map[string]any{"templates": v}, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "fonts.list", Description: "List system subtitle font families available to VAC rendering and ASS styles."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		v, e := svc.ScriptFonts(ctx)
+		if e != nil {
+			return nil, nil, toolError(e)
+		}
+		return nil, map[string]any{"fonts": v}, nil
+	})
 	mcp.AddTool(server, &mcp.Tool{Name: "skill_runs.create", Description: "Create an Agent run in the open project using its current media fingerprint"}, func(ctx context.Context, _ *mcp.CallToolRequest, a skill.RunRequest) (*mcp.CallToolResult, skill.Run, error) {
 		a.AgentRole = ctx.Value(identityKey{}).(Agent).Role
 		v, e := svc.CreateSkillRun(ctx, mcpSkillActor(ctx), a)
@@ -189,7 +221,7 @@ func registerSkillTools(server *mcp.Server, svc *service.Service) {
 		v, e := svc.UpdateSkillRun(ctx, mcpSkillActor(ctx), a.RunID, "cancel", a.Version)
 		return nil, v, e
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "skill_runs.tool", Description: "Invoke a declared tool with version and idempotency key. Read vac/tool-contracts.md using skills.read_resource first. media.list/get_frames/transcribe; summaries.get/submit; scripts.propose; renders.create/inspect/review; artifacts.list/get; draw.list/save/check/render/get_frame/import/capabilities/preview/shot; timeline.read/edit; run.finish. Frame artifacts return native MCP images. Use skill_runs.update to confirm a pending plan or resume your own run."}, func(ctx context.Context, _ *mcp.CallToolRequest, a skillToolArgs) (*mcp.CallToolResult, map[string]any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "skill_runs.tool", Description: "Invoke a declared tool with version and idempotency key. Read vac/tool-contracts.md using skills.read_resource first. media.list/get_frames/transcribe; summaries.get/submit; scripts.propose/voice; renders.create/inspect/review; artifacts.list/get; draw.list/save/check/render/get_frame/import/capabilities/preview/shot; timeline.read/edit; references.resolve; run.steps/finish. Frame artifacts return native MCP images. Use skill_runs.update to confirm a pending plan or resume your own run."}, func(ctx context.Context, _ *mcp.CallToolRequest, a skillToolArgs) (*mcp.CallToolResult, map[string]any, error) {
 		if e := requireSkillSessionRole(ctx, svc, a.RunID); e != nil {
 			return nil, nil, e
 		}

@@ -37,3 +37,4 @@ The body contains one blank-line-separated paragraph per segment. Explicit
 Plans continue automatically after creation or editing. If paused, inspect run.steps, repair the cause and resume through skill_runs.update. renders.create produces the MP4 and Premiere package from that exact plan. Inspect cut boundaries via media.get_frames or artifact evidence, then call
 run.finish only when deliverables exist. No success claim from an unrendered plan.
 Use at most the run budget. Do not fabricate visual evidence or human acceptance.
+Use skill_runs.list to discover your own or claimable queued runs, skill_runs.progress to report long model phases, and skill_runs.edit (plan/voice/target) to revise your active run. Use tts.capabilities, tts.templates and fonts.list before selecting voice or subtitle fonts, sequences.create for additional timeline versions, and scripts.save to update a project script draft with CAS. Mixed editable draw_source imports enter code tracks.

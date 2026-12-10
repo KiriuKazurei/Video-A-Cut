@@ -338,8 +338,10 @@ func (s *Service) scriptWrite(ctx context.Context, actor, id string, expected in
 		}
 		defer ws.op.Unlock()
 	}
-	if err := requireHumanConfirm(actor, "script "+action); err != nil {
-		return ScriptWorkbench{}, err
+	if action != "save" || !strings.HasPrefix(actor, "agent:") {
+		if err := requireHumanConfirm(actor, "script "+action); err != nil {
+			return ScriptWorkbench{}, err
+		}
 	}
 	media, err := s.ScriptMediaCatalogue(ctx)
 	if err != nil {
@@ -493,7 +495,7 @@ func (s *Service) scriptWrite(ctx context.Context, actor, id string, expected in
 		return nil
 	})
 	if err == nil && changedRecord {
-		s.publish("script.changed", map[string]any{"script_id": id, "asset_id": saved.Script.AssetID})
+		s.publishProjectEdit("script.changed", map[string]any{"script_id": id, "asset_id": saved.Script.AssetID})
 		s.publish("auto.changed", map[string]any{})
 		s.publish("workflow.changed", map[string]any{"asset_id": saved.Script.AssetID})
 	}

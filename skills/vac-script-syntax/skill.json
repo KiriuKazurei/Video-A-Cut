@@ -1,0 +1,54 @@
+{
+  "id": "vac-script-syntax",
+  "name": "VAC 脚本语法",
+  "version": "3.0.0",
+  "source": "builtin",
+  "runtime": "instructions_only",
+  "compatible_flows": [
+    "lightweight",
+    "visual_heavy",
+    "custom"
+  ],
+  "execution_modes": [
+    "external_mcp",
+    "builtin_api"
+  ],
+  "tools": [
+    "media.list",
+    "media.get_frames",
+    "media.transcribe",
+    "summaries.get",
+    "summaries.submit",
+    "scripts.propose",
+    "scripts.voice",
+    "run.steps",
+    "renders.create",
+    "renders.inspect",
+    "renders.review",
+    "artifacts.list",
+    "artifacts.get",
+    "run.finish",
+    "timeline.read",
+    "timeline.edit",
+    "references.resolve",
+    "draw.list",
+    "draw.save",
+    "draw.check",
+    "draw.render",
+    "draw.get_frame",
+    "draw.import",
+    "draw.capabilities",
+    "draw.preview"
+  ],
+  "permissions": [
+    "project_media",
+    "ffmpeg"
+  ],
+  "inputs": [
+    "script",
+    "visible_media"
+  ],
+  "outputs": [
+    "plan"
+  ]
+}

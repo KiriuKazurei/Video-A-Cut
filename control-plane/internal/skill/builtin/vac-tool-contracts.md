@@ -85,7 +85,7 @@ They never require a human recovery click. Do not repeat unchanged failed work.
 Actual dependency failures can be resumed by the owning Agent after repair.
 
 Track compatibility and temporary render reservations:
-- Video tracks accept ordinary movies, rendered drawings and editable drawing sources. Audio clips can move between compatible audio tracks across groups, including music, narration and linked movie audio; video and audio track types remain distinct. Comparison group membership is not a lock. Cross-group clip.move carries linked audio into matching destination audio tracks; insert mode ripples only the destination group.
+- Video tracks accept ordinary movies and rendered drawings; `code` tracks exclusively accept editable `draw_source` clips. Audio clips can move between compatible audio tracks across groups, including music, narration and linked movie audio; video, code and audio track types remain distinct. Comparison group membership is not a lock. Cross-group clip.move carries linked audio into matching destination audio tracks; insert mode ripples only the destination group.
 - Only explicit track.update {track_id,locked:true/false} changes the lock. This is the same track.locked value used by the manual lock button. lock_owner records the triggering actor; it is not a second lock. An Agent can write into its own task reservation, but cannot acquire/release a manual or another task's lock. The human may explicitly unlock through the button.
 - Before rendering into an existing video track: timeline.read, explicitly reserve it with timeline.edit/track.update locked:true, then draw.render; refresh the sequence revision and draw.import with target_track_id and at (integer sequence frames), then timeline.edit/track.update locked:false. Do not reserve an unrelated track or leave a reservation after insertion. Missing target_track_id retains the default new-group import; a target accepts rendered, snapshot and follow modes.
 - A real tool execution failure, cancellation or completion releases only this task's remaining reservations through track.update. Stale/conflicting requests do not unlock ongoing work. Re-read the current lock/revision before retrying; never clear a user's lock to force an insert.
@@ -110,7 +110,7 @@ Read the returned generated track ID before a subsequent clip.insert.
 | renders.create | {} | Artifact array including same-plan MP4 and Premiere ZIP. Only after this exact plan/version is confirmed and edit_request is cleared. |
 | renders.inspect | {} | {inspection, engineering, basic_quality, human_acceptance}; inspection has plan_version/frame_ids/verdict/issues. basic_quality is bound to the MP4 sha256 and has status passed/failed/not_checked, audio_status/video_status and issues [{kind:black|silence,start,end}] in seconds. Missing/unknown audio expectations are skipped. Quality findings are advisory and do not block review/finish. Extracts rendered first/last/cut frames and validates media; inspection is REQUIRED before review/finish. |
 | artifacts.list | {} | Current run artifact metadata [{id,name,kind,size_bytes,sha256,plan_version}]. |
-| artifacts.get | {id:artifact_id} | Only registered frame/transcript artifacts up to 256 KiB. Frames return {artifact,mime_type} AND native MCP image content; inspect the image. Transcripts return {artifact,base64}, decode JSON text for word timestamps. IDs are not paths. Full films/packages are browsed/downloaded by the human in VAC. |
+| artifacts.get | {id:artifact_id} | Only registered frame/transcript artifacts (frames up to 16 MiB, transcripts up to 256 KiB). Frames return {artifact,mime_type} AND native MCP image content; inspect the image. Transcripts return {artifact,base64}, decode JSON text for word timestamps. IDs are not paths. Full films/packages are browsed/downloaded by the human in VAC. |
 | renders.review | {plan_version,frame_ids,verdict:"passed",issues:[]} | Inspection. Read EVERY inspection frame via artifacts.get first. Use the exact ordered frame_ids from renders.inspect and current plan_version; verdict is passed/needs_changes, maximum 20 textual issues, passed requires no issues. This is machine review, not human acceptance. |
 | run.finish | {} for a finalized flattened plan; {sequence_revision,content_version} for a structured edit without a flattened plan | {completed:true}; requires the current confirmed plan, no pending edit_request, same-plan valid MP4 and passed inspection/review. Structured sequence completion also returns basic_quality bound to its MP4. Quality warnings do not block completion. Never claim completion from an unrendered proposal. |
 
@@ -171,9 +171,10 @@ No provider/key is needed for an external MCP Agent. Builtin model narration use
 the configured provider policy. Neither route receives arbitrary shell access.
 
 Read skill_runs.get for draw_compositions and sequences.get for session and
-project_revision. Read sequences.get immediately before draw.save: run/tool
-journal changes can advance the project revision. Composition revision is a
-second CAS: use the saved composition.revision, or 0 for a new stable ID.
+project_revision. Submit the observed project_revision with draw.save. Run
+progress and preview completion preserve this revision. After an edit conflict,
+read the current state and reconcile the edit. Use the saved composition.revision
+for the composition check, or 0 for a new stable ID.
 One tool is one run step; every inspected draw frame consumes MaxFrames.
 Existing wall-clock budgets cover bundling, rendering and export.
 
@@ -300,7 +301,7 @@ acceptance of the movie.
 
 `skill_runs.create` 增加 `code_targets:{clip_id:content_version}` 与 `code_action:describe|regenerate`；使用现有 `strategy:draw`、`vac-draw-pipeline`、内部API/外部MCP运行。服务端限制这些任务只能提交捕获目标的相应代码操作，不允许 `draw.save/import` 或普通时间线写入。任务上下文和内部模型输入提供 `code_sources:{clip_id:DrawComposition}`，包含实例的快照或当前跟随源。失败的替换操作保存在 `run.code_candidates`，可在冲突解除后通过工作台应用保留结果。至少一次目标写入成功后，可用 `run.finish {}`结束局部任务，不强制渲染整片。
 
-只有代码没有描述时，入轨或打开旧工程即安排现有Agent运行；有已配置内部模型时自动执行，否则排队供外部Agent领取。用户新输入的描述、修订冲突、取消或已删除目标不会被迟到结果覆盖。外部Agent通过 `projects.list` 查看排队任务，`skill_runs.claim`领取后使用现有工具协议；复制任务不表示已派发。
+只有代码没有描述时，入轨或打开旧工程即安排现有Agent运行；有已配置内部模型时自动执行，否则排队供外部Agent领取。用户新输入的描述、修订冲突、取消或已删除目标不会被迟到结果覆盖。外部Agent通过 `skill_runs.list` 查看当前工程中本人拥有或可领取的排队任务，`skill_runs.claim` 领取后使用现有工具协议；复制任务不表示已派发。
 
 代码条声音声明在 `DrawDocument.audio_bindings`：`{resource_id,resource_sha256?,at_frame,duration_frames,source_in,stream_index,gain_db}`。帧采用源码FPS，source_in单位秒；只引用当前工程已导入的真实音频流，Go解析路径，Node统一混音。音量线控制此条声明的声音；独立旁白和背景音乐不自动绑定。隐藏只影响代码画面，静音只影响代码声音。
 
@@ -322,3 +323,38 @@ acceptance of the movie.
 定时字幕使用JSON文字，允许多条及重叠，省略持续到条尾；旧字幕简写和三种转场继续有效。普通段落也支持命名字幕，以段落起点和最终排布解析。代码条完整作者文本保存在`code.script`，`script_at`记录序列锚点；`description`只含创作描述。增益/变换/字幕操作只改对应指令族，保留其他文字和空行。无效输入保留草稿，不改变有效画面；删除已保存参数块恢复对应默认值。
 
 参数编辑与既有增益线/Inspector共用效果模型，自动保存后直接预览，无需Agent；普通描述修改只进入待生成草稿。多选按时间起点、同起点按轨道顺序排列，显示名称/编号与对应颜色；生成只提交描述发生变化的条。预览和正式导出共用参数解释器，切割/修剪保持原动画速度，正式导出不降采样。
+
+## 精确参数 Schema 补充（0.6.1）
+
+### `timeline.edit` 操作字段速查（判别字段 `type`）
+- `track.add`: `{type, kind:"video"|"audio"|"subtitle"|"code", name?, group_id?, order?}`
+- `track.update`: `{type, track_id, name?, height?, order?, locked?, muted?, hidden?, solo?, gain_db?}`
+- `track.remove`: `{type, track_id}`
+- `clip.insert`: `{type, track_id, resource_id?, at, duration?, source_in?, source_out?, mode?:"overwrite"|"insert", text?, font?, font_size?, color?, unlinked?}`（字幕片段传 `text`；时间基准为序列整数帧，`source_in/out` 为 `{value,scale}`）
+- `clip.move`: `{type, clip_ids, target_track_id?, at, mode?:"overwrite"|"insert", unlinked?}`
+- `clip.trim`: `{type, clip_ids, at?, end?, duration?, source_in?, source_out?, mode?}`
+- `clip.split`: `{type, clip_ids, at}`
+- `clip.update`: `{type, clip_ids, name?, gain_db?, speed?, effects?, text?, font?, font_size?, color?}`
+- `clip.link` / `clip.unlink`: `{type, clip_ids}`
+- `clip.delete`: `{type, clip_ids, mode?:"lift"|"ripple"}`
+- `clip.paste`: `{type, target_track_id?, at, clips:[...]}`
+- `marker.add`: `{type, marker:{id?, at, duration?, name?, color?, note?}}`
+- `marker.update`: `{type, marker_id, marker:{...}}`
+- `marker.remove`: `{type, marker_id}`
+- `gap.insert` / `gap.close`: `{type, track_id?, group_id?, at, duration?}`
+- `sequence.rename`: `{type, name}`
+- `scope.set`: `{type, at, end}`
+- `code.script` / `code.replace` / `code.job`: 见上文“代码轨与局部代码条任务”。
+
+### `scripts.voice` / `tts.Settings` 字段
+调用前先用公开 MCP 工具 `tts.capabilities` 查询本地 SAPI / StepFun 可用音色与就绪状态，用 `tts.templates` 查询已保存模板，勿猜音色名：
+`settings: {engine:"sapi"|"stepfun", endpoint?, model?, token_env?, voice, language, speed, volume, pitch_semitones?, sapi_rate?, instruction?, low_gain_db?, mid_gain_db?, high_gain_db?}`。
+
+### `DrawNode.raw_develop`（RAW 图片非破坏性显影）
+当 `DrawNode` 引用相机 RAW（`.dng` / `.arw`）图片资源时，可附带 `raw_develop: {exposure: -2..3, white_balance: "camera"|"auto"|"daylight", contrast: 0.5..2, saturation: 0..2}`。
+
+### `scripts.save`（公开 MCP 工具，项目脚本工作台写回）
+当需要直接更新当前工程已有脚本资源的草稿正文或绑定时，调用 `scripts.save {project_id, resource_id, expected_version, visible_set_sha, body, title?, sequence_id?, references?, segments?, tts_enabled?, subtitles_enabled?}`；`expected_version` 来自 `resources.read`，CAS 冲突时重新读取后再写。不允许传入任意磁盘路径或开启 `allow_web_research`。
+
+### 仅桌面 UI 人工操作边界
+以下能力有意保留在 VAC 桌面端，不提供 MCP 工具，Agent 如遇前置需求应直接提示用户在桌面端完成：工程新建/打开/保存/关闭、本地素材导入（Ingest）、Shotcraft 模板增删改、ASS 字幕样式可视化编辑、模型供应商与处理档位配置、系统诊断与人工 Undo/Redo。

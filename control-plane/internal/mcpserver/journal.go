@@ -11,11 +11,16 @@ import (
 	"net/http"
 )
 
+const journalCaptureLimit = 64 << 10
+const journalTailLimit = 512
+
 type journalResponse struct {
 	http.ResponseWriter
-	status int
-	digest hash.Hash
-	prefix bytes.Buffer
+	status    int
+	digest    hash.Hash
+	prefix    bytes.Buffer
+	tail      []byte
+	truncated bool
 }
 
 func (w *journalResponse) WriteHeader(status int) {
@@ -27,12 +32,25 @@ func (w *journalResponse) Write(data []byte) (int, error) {
 		w.status = 200
 	}
 	w.digest.Write(data)
-	if w.prefix.Len() < 4096 {
-		n := 4096 - w.prefix.Len()
+	if w.prefix.Len() < journalCaptureLimit {
+		n := journalCaptureLimit - w.prefix.Len()
 		if n > len(data) {
 			n = len(data)
 		}
 		w.prefix.Write(data[:n])
+		if n < len(data) {
+			w.truncated = true
+		}
+	} else if len(data) > 0 {
+		w.truncated = true
+	}
+	if len(data) >= journalTailLimit {
+		w.tail = append(w.tail[:0], data[len(data)-journalTailLimit:]...)
+	} else if len(data) > 0 {
+		w.tail = append(w.tail, data...)
+		if len(w.tail) > journalTailLimit {
+			w.tail = append([]byte(nil), w.tail[len(w.tail)-journalTailLimit:]...)
+		}
 	}
 	return w.ResponseWriter.Write(data)
 }
@@ -85,7 +103,7 @@ func serveJournaledMCP(base http.Handler, svc *service.Service, a Agent, w http.
 	response := &journalResponse{ResponseWriter: w, digest: sha256.New()}
 	base.ServeHTTP(response, r)
 	failed = mcpResponseFailed(response) || r.Context().Err() != nil
-	result, _ := json.Marshal(map[string]any{"tool": call.Params.Name, "status": response.status, "is_error": bytes.Contains(response.prefix.Bytes(), []byte(`"isError":true`)), "response_sha256": hex.EncodeToString(response.digest.Sum(nil)), "agent": identity})
+	result, _ := json.Marshal(map[string]any{"tool": call.Params.Name, "status": response.status, "is_error": failed, "response_sha256": hex.EncodeToString(response.digest.Sum(nil)), "agent": identity})
 	// An incomplete terminal entry leaves a durable requested event. Future tool
 	// requests also fail closed if the journal is unavailable.
 	_ = svc.RecordAgentOperation(r.Context(), actor, target.RunID, "mcp.completed", result)
@@ -95,15 +113,21 @@ func mcpResponseFailed(response *journalResponse) bool {
 	if response.status >= 400 {
 		return true
 	}
-	var envelope struct {
-		Error  json.RawMessage `json:"error"`
-		Result struct {
-			IsError bool `json:"isError"`
-		} `json:"result"`
+	if !response.truncated {
+		var envelope struct {
+			Error  json.RawMessage `json:"error"`
+			Result struct {
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(response.prefix.Bytes(), &envelope) == nil {
+			return len(envelope.Error) > 0 || envelope.Result.IsError
+		}
+		return false
 	}
-	if json.Unmarshal(response.prefix.Bytes(), &envelope) == nil {
-		return len(envelope.Error) > 0 || envelope.Result.IsError
-	}
-	return bytes.Contains(response.prefix.Bytes(), []byte(`"isError":true`))
+	// Large (>64KiB) payloads are truncated; check top-level JSON-RPC error or
+	// trailing CallToolResult isError marker rather than arbitrary text content.
+	tail := bytes.TrimSpace(response.tail)
+	return bytes.HasSuffix(tail, []byte(`,"isError":true}}`)) || bytes.HasSuffix(tail, []byte(`"isError":true}}`))
 }
 func hexDigest(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }

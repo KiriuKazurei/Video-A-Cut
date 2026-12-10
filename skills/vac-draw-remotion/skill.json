@@ -1,11 +1,13 @@
 {
   "id": "vac-draw-remotion",
   "name": "Remotion 绘制",
-  "description": "Project-scoped controlled drawing tools, live frame preview and editable source import. No arbitrary shell.",
+  "description": "Executable local code-to-video and editing handoff",
   "version": "0.3.1",
   "source": "builtin",
   "runtime": "harness",
   "compatible_flows": [
+    "lightweight",
+    "visual_heavy",
     "custom"
   ],
   "execution_modes": [
@@ -41,11 +43,8 @@
     "project_images"
   ],
   "outputs": [
-    "composition_source"
-  ],
-  "flows": [
-    "lightweight",
-    "visual_heavy",
-    "custom"
+    "composition_source",
+    "mp4",
+    "timeline"
   ]
 }

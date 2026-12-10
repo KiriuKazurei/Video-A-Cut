@@ -2,7 +2,7 @@
 
 目录：公开MCP入口 → 受控工具封装 → 媒体/成片 → 时间线/绘制 → 版本与失败。
 
-这是 VAC 0.6.0 的操作速查；精确 schema 和当前执行包合同在调用前实时读取。`?` 表示可选，不是字段名的一部分；表内对象是结构说明。工具前缀可能由宿主添加，按发现结果调用。
+这是 VAC 0.6.1 的操作速查；精确 schema 和当前执行包合同在调用前实时读取。`?` 表示可选，不是字段名的一部分；表内对象是结构说明。工具前缀可能由宿主添加，按发现结果调用。
 
 ## 公开 MCP 入口
 
@@ -11,14 +11,20 @@
 | `skills.list` | `{}` | 执行包列表，检查启用状态、flow、mode、工具权限 |
 | `skills.get` | `{id}` | 当前包正文、版本、`content_sha256`、资源索引 |
 | `skills.read_resource` | `{id,content_sha256,resource}` | 读取该摘要的包资源；工具合同资源名为 `vac/tool-contracts.md` |
-| `projects.list` | `{}` | 单个当前打开且可访问的工程；含可供领取的任务信息 |
+| `projects.list` | `{}` | 单个当前打开且可访问的工程元数据（不含任务列表；排队任务改用 `skill_runs.list`） |
 | `projects.visible_set.get` | `{id:project_id}` | 当前可用媒体与指纹；已导入工程素材不需再建逐项可见审批 |
 | `resources.list` | `{project_id}` | 视频/音频/图片/字幕/文档/脚本目录，无磁盘路径 |
 | `resources.read` | `{project_id,resource_id}` | 脚本工作台正文与修订、文档/字幕文字或原生图片；视频/音频改用运行内媒体工具 |
-| `sequences.list` | `{project_id}` | 序列及工程 session |
+| `scripts.save` | `{project_id,resource_id,expected_version,visible_set_sha,body,title?,sequence_id?,references?,segments?,tts_enabled?,subtitles_enabled?}` | 将修订后的脚本草稿写回当前工程已有脚本资源（CAS `expected_version` 取自 `resources.read`；不接受磁盘路径） |
+| `sequences.list` | `{project_id}` | 序列列表、工程 `session` 与 `project_revision` |
+| `sequences.create` | `{project_id,session,expected_revision,idempotency_key,name?}` | 在当前工程新建序列；`expected_revision` 为 `project_revision` |
 | `sequences.get` | `{project_id,sequence_id}` | `sequence`（含 `revision`）、`session`、`project_revision`、`content_version` |
 | `references.list` | `{project_id,sequence_id?}` | 素材与标记候选；保留具体类型和稳定ID |
 | `references.resolve` | `{project_id,references:[...]}` | 解析显式引用到源时间/帧；失效不会按同名替换 |
+| `tts.capabilities` | `{}` | 查询本地 SAPI / StepFun 可用音色、就绪状态与能力，不泄露密钥 |
+| `tts.templates` | `{}` | 查询已保存的配音模板（`template_id`、`revision`、`settings`），供 `scripts.voice` 使用 |
+| `fonts.list` | `{}` | 查询系统可用字幕字体列表，供字幕片段与样式设置参考 |
+| `skill_runs.list` | `{project_id?,state?}` | 列出当前工程中本人拥有或可领取的 `external_mcp` 任务（如界面排队的任务或租约已过期任务） |
 | `skill_runs.create` | 见下例 | 建立当前工程/目标序列的任务，返回 Run |
 | `skill_runs.claim` | `{run_id,expected_version}` | 领取外部任务，身份/角色/租约仍需匹配 |
 | `skill_runs.get` | `{run_id}` | 本任务最新 Run、冻结 Skill/media、允许工具及编辑上下文 |
@@ -56,7 +62,7 @@
 | `summaries.get` | `{}` | 已存 summary 或 null |
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |
 | `scripts.propose` | `{body,segments:[{media_id,start,end,narration,subtitles_enabled?}],subtitles,references?}` | 按段提出计划，由任务Agent确认并继续；1–20段，每段.1–120源秒；正文空行分段与segments对应 |
-| `scripts.voice` | `{segment_index,enabled,settings,offset_seconds?,accept_external?}` | 段配音设置；也可用公开 `skill_runs.edit action:voice`。settings依据当前声音合同/配置，不猜提供方和模板 |
+| `scripts.voice` | `{segment_index,enabled,settings,offset_seconds?,accept_external?}` | 段配音设置；也可用公开 `skill_runs.edit action:voice`。先调用 `tts.capabilities` / `tts.templates` 获取可用音色与模板，不猜提供方和音色名 |
 | `renders.create` | `{}` | 该确定计划版本的MP4和Premiere包，不能含待处理 edit_request |
 | `renders.inspect` | `{}` | 当前计划检查与首/尾/切点帧ID；质量状态 passed/failed/not_checked，黑屏/静音为提示 |
 | `artifacts.list` | `{}` | 已登记产物ID/名称/类型/大小/SHA/plan_version |
@@ -96,3 +102,7 @@
 计划 `plan.version` 另用于review/局部请求；`content_sha256` 是执行包摘要，不是成片SHA或序列content_version。
 
 网络超时：以同名、同参数、原幂等键重放确定是否已执行。参数错误：读取诊断、修正后使用新键。内容冲突：刷新全部相关版本并重新判断操作，不能仅替换版本号覆盖人工更改。依赖/Worker/超时失败：定位后修复可修复项，再resume；同一未修复失败不重复调用。取消/撤销授权不可恢复。默认预算24工具步/900活跃秒/24源帧，上限64/3600/48，以实际Run为准；成片检查帧另有48上限。长思考期间无工具在途才发progress，phase为working/generating/checking/rendering，不上传模型文本。
+
+## 仅桌面 UI 人工操作边界
+
+工程新建/打开/保存/关闭、本地素材导入（Ingest）、Shotcraft 模板管理、ASS 样式可视化编辑、模型供应商与处理档位配置、系统诊断和人工 Undo/Redo 仅在 VAC 桌面端操作，不暴露 MCP 工具；遇到前置缺失时明确提示用户在桌面端完成。

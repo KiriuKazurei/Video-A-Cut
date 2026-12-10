@@ -59,6 +59,38 @@ func TestDrawBuiltinsAreExecutableLocalStrategies(t *testing.T) {
 		assertNoShell(t, id, p.Content)
 	}
 	assertNoShell(t, "video-use", video.Content)
+
+	// Verify disk distribution symmetry for non-draw builtin packages and tool contracts.
+	for _, id := range []string{"video-use", "vac-visual-summary", "vac-script-syntax"} {
+		p := byID[id]
+		var meta Package
+		raw, e := os.ReadFile(filepath.Join("..", "..", "..", "skills", id, "skill.json"))
+		if e != nil {
+			t.Fatalf("%s missing skill.json: %v", id, e)
+		}
+		if e = json.Unmarshal(raw, &meta); e != nil {
+			t.Fatalf("%s invalid skill.json: %v", id, e)
+		}
+		if meta.ID != p.ID || meta.Version != p.Version || meta.Runtime != p.Runtime || !slices.Equal(meta.Tools, p.Tools) || !slices.Equal(meta.Flows, p.Flows) {
+			t.Fatalf("%s disk skill.json mismatch with builtin", id)
+		}
+		if id != "vac-script-syntax" {
+			body, e := os.ReadFile(filepath.Join("..", "..", "..", "skills", id, "SKILL.md"))
+			if e != nil {
+				t.Fatalf("%s missing SKILL.md: %v", id, e)
+			}
+			if !strings.HasPrefix(p.Content, strings.TrimRight(strings.ReplaceAll(string(body), "\r\n", "\n"), "\r\n")) {
+				t.Fatalf("%s disk SKILL.md drifted from builtin", id)
+			}
+		}
+	}
+	diskContracts, e := os.ReadFile(filepath.Join("..", "..", "..", "skills", "video-use", "vac", "tool-contracts.md"))
+	if e != nil {
+		t.Fatalf("missing disk tool-contracts.md: %v", e)
+	}
+	if strings.ReplaceAll(string(diskContracts), "\r\n", "\n") != strings.ReplaceAll(ToolContracts, "\r\n", "\n") {
+		t.Fatal("disk skills/video-use/vac/tool-contracts.md drifted from builtin/vac-tool-contracts.md")
+	}
 }
 
 func TestOperatorSkillMatchesClientDistribution(t *testing.T) {

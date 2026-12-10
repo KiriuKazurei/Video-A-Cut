@@ -63,6 +63,61 @@ func (s *Service) ListSkillRuns(ctx context.Context, actor, project string) ([]s
 	}
 	return out, nil
 }
+
+// ListAgentSkillRuns lists external_mcp runs owned by this agent or currently
+// claimable by this agent's role (human-created queued runs or lease-expired runs).
+func (s *Service) ListAgentSkillRuns(ctx context.Context, actor, role, projectID, state string) ([]skill.Run, error) {
+	if !strings.HasPrefix(actor, "agent:") || role == "" {
+		return nil, model.ErrForbidden
+	}
+	if s.WorkspaceEnabled() {
+		current := s.CurrentProjectID()
+		if current == "" {
+			return []skill.Run{}, nil
+		}
+		if projectID != "" && projectID != current {
+			return nil, model.ErrNotFound
+		}
+		projectID = current
+	}
+	list, err := s.st.SkillList(ctx, "run")
+	if err != nil {
+		return nil, err
+	}
+	now := s.autoNow()
+	allowedProjects := map[string]bool{}
+	canAccessProject := func(pid string) bool {
+		if ok, cached := allowedProjects[pid]; cached {
+			return ok
+		}
+		_, e := s.ProjectAgentView(ctx, pid, role)
+		allowedProjects[pid] = e == nil
+		return e == nil
+	}
+	out := []skill.Run{}
+	for _, raw := range list {
+		var r skill.Run
+		if err = json.Unmarshal(raw, &r); err != nil {
+			return nil, err
+		}
+		if projectID != "" && r.ProjectID != projectID {
+			continue
+		}
+		if state != "" && r.State != state {
+			continue
+		}
+		if r.Mode != "external_mcp" {
+			continue
+		}
+		owned := r.Owner == actor && r.AgentRole == role
+		expired := r.LeaseUntil != nil && now.After(*r.LeaseUntil)
+		claimable := r.ExternalAuthorized && r.State == "queued" && (isHumanActor(r.Owner) || expired) && canAccessProject(r.ProjectID)
+		if owned || claimable {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
 func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.RunRequest) (skill.Run, error) {
 	var r skill.Run
 	if actor == "" || len(req.Goal) == 0 || len(req.Goal) > 64<<10 || len(req.IdempotencyKey) == 0 || len(req.IdempotencyKey) > 128 {

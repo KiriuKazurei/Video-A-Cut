@@ -22,3 +22,8 @@ HyperFrames source uses <img src="vac-image:INSTANCE_ID"> and window.vacImages;
 Remotion's default component receives {images}, with images[INSTANCE_ID].src.
 Missing/removed/changed images fail explicitly; relink the resource and save the
 composition to refresh its dependency fingerprint. Preserve all instance IDs.
+Use draw.capabilities to inspect supported features, draw.shot to browse or read
+Shotcraft cards, and draw.preview to inspect RGBA source frames before rendering
+an MP4. Editable source imports (source_mode=snapshot or follow) enter code tracks.
+Report long model phases with skill_runs.progress every 30-60s. For multi-engine
+HTML/React or Motion Canvas compositions, use vac-draw-pipeline.

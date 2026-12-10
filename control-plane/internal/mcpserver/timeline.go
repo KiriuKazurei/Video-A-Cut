@@ -22,7 +22,32 @@ func addProjectTimeline(server *mcp.Server, svc *service.Service) {
 		if view.Document == nil {
 			return nil, nil, model.ErrNotFound
 		}
-		return nil, map[string]any{"session": view.ID, "sequences": view.Document.Sequences}, nil
+		return nil, map[string]any{"session": view.ID, "project_revision": view.Revision, "sequences": view.Document.Sequences}, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "sequences.create", Description: "Create a new sequence in the currently open AVP project. Requires session, expected_revision (project_revision), and idempotency_key. Optional name."}, func(ctx context.Context, _ *mcp.CallToolRequest, a struct {
+		ProjectID        string `json:"project_id"`
+		Session          string `json:"session"`
+		ExpectedRevision uint64 `json:"expected_revision"`
+		IdempotencyKey   string `json:"idempotency_key"`
+		Name             string `json:"name,omitempty"`
+	}) (*mcp.CallToolResult, map[string]any, error) {
+		if a.ProjectID != svc.CurrentProjectID() {
+			return nil, nil, toolError(model.ErrNotFound)
+		}
+		view, e := svc.ManageSequence(ctx, a.ProjectID, service.SequenceRequest{
+			Session:          a.Session,
+			ExpectedRevision: a.ExpectedRevision,
+			IdempotencyKey:   a.IdempotencyKey,
+			Action:           "create",
+			Name:             a.Name,
+		})
+		if e != nil {
+			return nil, nil, toolError(e)
+		}
+		if view.Document == nil {
+			return nil, nil, toolError(model.ErrNotFound)
+		}
+		return nil, map[string]any{"session": view.ID, "project_revision": view.Revision, "sequences": view.Document.Sequences}, nil
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "sequences.get", Description: "Read a current-project sequence, its revision and content version. Human edit history is private. Source and sequence markers are distinct; single points are valid one-frame anchors."}, func(ctx context.Context, _ *mcp.CallToolRequest, a struct {
 		ProjectID  string `json:"project_id"`

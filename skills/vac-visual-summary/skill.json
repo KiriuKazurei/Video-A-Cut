@@ -1,0 +1,61 @@
+{
+  "id": "vac-visual-summary",
+  "name": "画面大意与编排",
+  "description": "Frame-led editing without required transcription, optionally mixed with code and Shotcraft shots.",
+  "version": "1.2.2",
+  "source": "builtin",
+  "runtime": "harness",
+  "compatible_flows": [
+    "visual_heavy",
+    "custom"
+  ],
+  "execution_modes": [
+    "external_mcp",
+    "builtin_api"
+  ],
+  "tools": [
+    "media.list",
+    "media.get_frames",
+    "media.transcribe",
+    "summaries.get",
+    "summaries.submit",
+    "scripts.propose",
+    "scripts.voice",
+    "run.steps",
+    "renders.create",
+    "renders.inspect",
+    "renders.review",
+    "artifacts.list",
+    "artifacts.get",
+    "run.finish",
+    "timeline.read",
+    "timeline.edit",
+    "references.resolve",
+    "draw.list",
+    "draw.save",
+    "draw.check",
+    "draw.render",
+    "draw.get_frame",
+    "draw.import",
+    "draw.capabilities",
+    "draw.preview",
+    "draw.shot"
+  ],
+  "permissions": [
+    "project_media",
+    "provider",
+    "ffmpeg"
+  ],
+  "inputs": [
+    "visible_media",
+    "goal",
+    "script"
+  ],
+  "outputs": [
+    "keyframes",
+    "content_summary",
+    "plan",
+    "mp4",
+    "premiere_package"
+  ]
+}

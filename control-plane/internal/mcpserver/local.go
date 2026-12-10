@@ -28,6 +28,46 @@ type localSession struct {
 type localConnections struct {
 	mu       sync.Mutex
 	sessions map[string]localSession
+	sweep    *time.Timer
+}
+
+// scheduleSweepLocked ensures expired local sessions are actively purged even
+// when no further MCP requests arrive. Caller must hold l.mu.
+func (l *localConnections) scheduleSweepLocked(svc *service.Service) {
+	if l.sweep != nil {
+		l.sweep.Stop()
+		l.sweep = nil
+	}
+	if len(l.sessions) == 0 {
+		return
+	}
+	var earliest time.Time
+	for _, s := range l.sessions {
+		if earliest.IsZero() || s.touched.Before(earliest) {
+			earliest = s.touched
+		}
+	}
+	delay := time.Until(earliest.Add(localSessionTTL)) + time.Second
+	if delay < time.Second {
+		delay = time.Second
+	}
+	l.sweep = time.AfterFunc(delay, func() {
+		l.mu.Lock()
+		now := time.Now()
+		var expired []string
+		for id, old := range l.sessions {
+			if now.Sub(old.touched) > localSessionTTL {
+				delete(l.sessions, id)
+				expired = append(expired, old.agent.ID)
+			}
+		}
+		l.sweep = nil
+		l.scheduleSweepLocked(svc)
+		l.mu.Unlock()
+		for _, agentID := range expired {
+			svc.ExpireExternalAgent(agentID)
+		}
+	})
 }
 
 // Client names are reported metadata, never human identity or permissions.
@@ -98,6 +138,7 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 			return
 		}
 		delete(l.sessions, sessionID)
+		l.scheduleSweepLocked(svc)
 		l.mu.Unlock()
 		svc.DisconnectExternalAgent(session.agent.ID)
 		w.WriteHeader(http.StatusNoContent)
@@ -139,6 +180,7 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 	}
 	session.touched = now
 	l.sessions[sessionID] = session
+	l.scheduleSweepLocked(svc)
 	l.mu.Unlock()
 	// Both modern and legacy SDKs propagate this header automatically. Never
 	// log the header value or interpret a client-selected name as authentication.

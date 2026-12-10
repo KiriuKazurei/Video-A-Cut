@@ -66,7 +66,7 @@ func operatorSkill() Package {
 	return Package{
 		ID: "vac-video-edit", Name: "VAC 视频编辑",
 		Description: "Operator guide for external Agents choosing a VAC editing, drawing or mixed workflow.",
-		Version:     "0.6.0", Source: "builtin", Builtin: true, Enabled: true, Runtime: "instructions_only",
+		Version:     "0.6.1", Source: "builtin", Builtin: true, Enabled: true, Runtime: "instructions_only",
 		Flows: []string{}, Modes: []string{"external_mcp"}, Tools: []string{},
 		Content: string(body), Resources: resources,
 	}
@@ -119,6 +119,7 @@ The body contains one blank-line-separated paragraph per segment. Explicit
 Plans continue automatically after creation or editing. If paused, inspect run.steps, repair the cause and resume through skill_runs.update. renders.create produces the MP4 and Premiere package from that exact plan. Inspect cut boundaries via media.get_frames or artifact evidence, then call
 run.finish only when deliverables exist. No success claim from an unrendered plan.
 Use at most the run budget. Do not fabricate visual evidence or human acceptance.
+Use skill_runs.list to discover your own or claimable queued runs, skill_runs.progress to report long model phases, and skill_runs.edit (plan/voice/target) to revise your active run. Use tts.capabilities, tts.templates and fonts.list before selecting voice or subtitle fonts, sequences.create for additional timeline versions, and scripts.save to update a project script draft with CAS. Mixed editable draw_source imports enter code tracks.
 `
 const VisualAdapter = `# VAC visual summary
 For run.edit_request, apply the human prompt only to its listed timeline/source
@@ -138,9 +139,14 @@ plan via scripts.propose when delivering a flattened plan. Keep explicit
 script syntax and fixed source windows. Render that exact plan with
 renders.create, then inspect and finish.
 For a mixed edit, use the summary as evidence and assemble the sequence
-directly. Read selected Shotcraft cards with draw.shot, import editable sources
+directly. Read selected Shotcraft cards with draw.shot, inspect engines/frames
+with draw.capabilities and draw.preview, import editable sources into code tracks
 with draw.import source_mode=snapshot, and finish the current sequence revision
-and content version. Use vac-draw-pipeline for a primarily programmatic film.
+and content version. Use vac-draw-pipeline for a primarily programmatic film or
+Motion Canvas scenes. Use skill_runs.list for claimable runs, skill_runs.progress
+during long thinking, skill_runs.edit (plan/voice/target) for autonomous edits,
+tts.capabilities/tts.templates/fonts.list for voice and font discovery,
+sequences.create for new sequences, and scripts.save for project script drafts.
 `
 const hyperframesDraw = `# vac-draw-hyperframes
 
@@ -166,6 +172,11 @@ HyperFrames source uses <img src="vac-image:INSTANCE_ID"> and window.vacImages;
 Remotion's default component receives {images}, with images[INSTANCE_ID].src.
 Missing/removed/changed images fail explicitly; relink the resource and save the
 composition to refresh its dependency fingerprint. Preserve all instance IDs.
+Use draw.capabilities to inspect supported features, draw.shot to browse or read
+Shotcraft cards, and draw.preview to inspect RGBA source frames before rendering
+an MP4. Editable source imports (source_mode=snapshot or follow) enter code tracks.
+Report long model phases with skill_runs.progress every 30-60s. For multi-engine
+HTML/React or Motion Canvas compositions, use vac-draw-pipeline.
 `
 const remotionDraw = `# vac-draw-remotion
 
@@ -190,6 +201,11 @@ HyperFrames source uses <img src="vac-image:INSTANCE_ID"> and window.vacImages;
 Remotion's default component receives {images}, with images[INSTANCE_ID].src.
 Missing/removed/changed images fail explicitly; relink the resource and save the
 composition to refresh its dependency fingerprint. Preserve all instance IDs.
+Use draw.capabilities to inspect supported features, draw.shot to browse or read
+Shotcraft cards, and draw.preview to inspect RGBA source frames before rendering
+an MP4. Editable source imports (source_mode=snapshot or follow) enter code tracks.
+Report long model phases with skill_runs.progress every 30-60s. For multi-engine
+HTML/React or Motion Canvas compositions, use vac-draw-pipeline.
 `
 
 // Kept byte-identical to the authored pipeline Skill by the existing builtin tests.

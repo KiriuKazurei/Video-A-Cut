@@ -117,7 +117,7 @@ async function staticServer(directory){
   }catch{res.statusCode=404;res.end();}
  });
  await listenDrawServer(server);
- return {url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(done=>server.close(done))};
+ return {url:'http://127.0.0.1:'+server.address().port,close:()=>new Promise(done=>{server.closeAllConnections?.();server.close(done);})};
 }
 async function renderRemotion(c,stage,browserPath,prepared){
  const {bundle}=await import('@remotion/bundler'),{openBrowser,selectComposition,renderMedia}=await import('@remotion/renderer');

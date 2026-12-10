@@ -101,7 +101,7 @@ func New(agents []Agent, svc *service.Service, lease time.Duration, options ...O
 	if lease <= 0 {
 		lease = DefaultLease
 	}
-	info := &mcp.Implementation{Name: "video-auto-cut", Version: "0.6.0"}
+	info := &mcp.Implementation{Name: "video-auto-cut", Version: "0.6.1"}
 	instructions := &mcp.ServerOptions{Instructions: "For VAC video work, first call skills.get with id vac-video-edit. Read the relevant references with skills.read_resource using the returned content_sha256. Use skills.list to discover execution packages and choose the workflow for the script and available media."}
 	server := mcp.NewServer(info, instructions)
 	registerTools(server, svc)
@@ -119,7 +119,11 @@ func New(agents []Agent, svc *service.Service, lease time.Duration, options ...O
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost && !(local != nil && r.Method == http.MethodDelete && r.Header.Get("Authorization") == "") {
-			w.Header().Set("Allow", "POST")
+			if local != nil && r.Header.Get("Authorization") == "" {
+				w.Header().Set("Allow", "POST, DELETE")
+			} else {
+				w.Header().Set("Allow", "POST")
+			}
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -155,8 +159,14 @@ func New(agents []Agent, svc *service.Service, lease time.Duration, options ...O
 		for _, a := range agents {
 			stored, _ := hex.DecodeString(a.TokenSHA256)
 			if len(stored) == sha256.Size && subtle.ConstantTimeCompare(stored, hash[:]) == 1 {
+				ctx, release, err := svc.BeginProjectRequest(r.Context(), "")
+				if err != nil {
+					http.Error(w, "project is changing; reconnect and read projects.list", http.StatusConflict)
+					return
+				}
+				defer release()
 				a.Name, a.Source, a.IdentityKind = a.ID, "worker-bearer", "configured_worker"
-				serveJournaledMCP(base, svc, a, w, r.WithContext(context.WithValue(r.Context(), identityKey{}, a)))
+				serveJournaledMCP(base, svc, a, w, r.WithContext(context.WithValue(ctx, identityKey{}, a)))
 				return
 			}
 		}
