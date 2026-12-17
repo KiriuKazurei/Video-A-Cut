@@ -178,6 +178,7 @@ func (s *Service) RequestSkillEdit(ctx context.Context, actor, id string, req Sk
 	r.EditRequest = &skill.EditRequest{Prompt: req.Prompt, BasePlanVersion: base.Version, BasePlan: base, Windows: selected, RequestedStart: req.Start, RequestedEnd: req.End, SourceArtifactID: req.ArtifactID, SourceArtifactSHA: req.ArtifactSHA}
 	r.State = "queued"
 	r.Reason = "targeted_edit"
+	r.RecoveryHint = ""
 	if isHumanActor(actor) {
 		r.BudgetStepBase, r.BudgetElapsedBase = r.Steps, r.ElapsedMilliseconds
 	}

@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
@@ -27,6 +29,48 @@ func sequenceProgramFrameIDs(run *skill.Run, contentVersion string) []string {
 		}
 	}
 	return ids
+}
+
+func sequenceInspectedProgramFrames(run *skill.Run, contentVersion string) []skill.Frame {
+	want := sequenceProgramStrategy(contentVersion)
+	out := []skill.Frame{}
+	for _, frame := range run.Frames {
+		if frame.Strategy == want && frame.Inspected {
+			out = append(out, frame)
+		}
+	}
+	return out
+}
+
+func inspectedProgramFrameIDs(frames []skill.Frame) []string {
+	ids := make([]string, 0, len(frames))
+	for _, frame := range frames {
+		ids = append(ids, frame.ID)
+	}
+	return ids
+}
+
+func countDistinctFrameTimestamps(frames []skill.Frame) int {
+	pts := make([]float64, 0, len(frames))
+	for _, f := range frames {
+		if math.IsNaN(f.PTS) || math.IsInf(f.PTS, 0) {
+			continue
+		}
+		pts = append(pts, f.PTS)
+	}
+	if len(pts) == 0 {
+		return 0
+	}
+	sort.Float64s(pts)
+	count := 1
+	last := pts[0]
+	for _, v := range pts[1:] {
+		if math.Abs(v-last) > 1e-4 {
+			count++
+			last = v
+		}
+	}
+	return count
 }
 
 func sequenceEndFrame(seq project.Sequence) int64 {

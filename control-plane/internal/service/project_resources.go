@@ -503,6 +503,7 @@ func (s *Service) resetProjectWork(ctx context.Context) error {
 			run.Version++
 			run.State = "waiting_human"
 			run.Reason = "runtime_restarted"
+			run.RecoveryHint = ""
 			run.LeaseUntil = nil
 			if err := s.st.SkillPut(ctx, "run", run.ID, before, run); err != nil {
 				return err

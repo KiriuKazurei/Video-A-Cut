@@ -106,6 +106,7 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 	r.Version++
 	r.State = "running"
 	r.Reason = ""
+	r.RecoveryHint = ""
 	phase := "working"
 	switch req.Name {
 	case "agent.model":
@@ -150,6 +151,8 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 	s.harnessMu.Unlock()
 	defer func() { s.harnessMu.Lock(); delete(s.harnessCancel, id); s.harnessMu.Unlock() }()
 	beforeTool := r
+	beforeTool.Frames = slices.Clone(r.Frames)
+	beforeTool.Artifacts = slices.Clone(r.Artifacts)
 	dispatched = true
 	result, toolErr := s.dispatchSkillTool(runCtx, &r, snap, req.Name, req.Arguments)
 	r.ElapsedMilliseconds += time.Since(started).Milliseconds()
@@ -170,41 +173,46 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 		step.State = "failed"
 		step.Result = result
 		step.Error = "tool_failed"
-		r.State = "waiting_human"
-		r.Reason = "tool_failed"
-		if errors.Is(toolErr, model.ErrArgument) {
-			r.State = "queued"
-			r.Reason = "invalid_tool_arguments"
-		}
-		if errors.Is(toolErr, model.ErrConflict) {
-			r.State = "queued"
-			r.Reason = "context_changed"
-		}
-		if errors.Is(toolErr, model.ErrForbidden) {
-			r.Reason = "authorization_revoked"
-		}
-		// Dependency/budget errors use fixed worker messages, never provider response bodies.
-		if errors.Is(toolErr, errFrameBudget) {
+		switch {
+		case errors.Is(toolErr, errFrameBudget):
+			r.State = "waiting_human"
 			r.Reason = "frame_budget_exceeded"
 			step.Error = r.Reason
-		}
-		if errors.Is(toolErr, errImportApproval) {
+		case errors.Is(toolErr, errImportApproval):
+			r.State = "waiting_human"
 			r.Reason = "import_approval_required"
 			step.Error = r.Reason
-		}
-		if errors.Is(toolErr, errModelOutputTruncated) {
+		case errors.Is(toolErr, errModelOutputTruncated):
+			r.State = "waiting_human"
 			r.Reason = "model_output_truncated"
 			step.Error = r.Reason
-		}
-		if errors.Is(toolErr, errModelRequestTimeout) {
+		case errors.Is(toolErr, errModelRequestTimeout):
+			r.State = "waiting_human"
 			r.Reason = "model_request_timeout"
 			step.Error = r.Reason
+		case errors.Is(toolErr, model.ErrForbidden):
+			r.State = "waiting_human"
+			r.Reason = "authorization_revoked"
+		case errors.Is(toolErr, model.ErrConflict):
+			r.State = "queued"
+			r.Reason = "context_changed"
+		case errors.Is(toolErr, model.ErrArgument):
+			r.State = "queued"
+			r.Reason = "invalid_tool_arguments"
+		default:
+			r.State = "waiting_human"
+			r.Reason = "tool_failed"
 		}
+		r.RecoveryHint = skillRecoveryHint(r.Reason, req.Name, toolErr)
 	} else {
 		step.State = "succeeded"
 		step.Result = result
 		if r.State == "running" {
 			r.State = "queued"
+		}
+		if r.State != "waiting_human" {
+			r.Reason = ""
+			r.RecoveryHint = ""
 		}
 	}
 	if r.State == "queued" {
@@ -248,6 +256,31 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 }
 
 var errFrameBudget = fmt.Errorf("frame budget exceeded: %w", model.ErrInvalidState)
+
+// skillRecoveryHint returns a deterministic, non-sensitive next-step guidance
+// string for external Agents when a tool call fails. It never embeds host paths
+// or provider response bodies.
+func skillRecoveryHint(reason, toolName string, err error) string {
+	switch reason {
+	case "invalid_tool_arguments":
+		return fmt.Sprintf("检查 %s 参数格式、字段名与范围（核对 vac/tool-contracts.md），修正后使用新的 idempotency_key 重试；当前任务仍为 queued 无需 resume。", toolName)
+	case "context_changed":
+		return "工程、序列或构图版本已变化：先重新读取 timeline.read / sequences.get / draw.list 获取最新 revision 与 content_version，确认人工改动未冲突后用新 idempotency_key 重试。"
+	case "authorization_revoked":
+		return "操作超出当前任务冻结可见集或授权边界：禁止扩大授权或访问快照外素材；如需新增素材请先通过已冻结导入根 assets.import，或提示用户在桌面端调整授权后新建任务。"
+	case "frame_budget_exceeded":
+		return "本任务帧预算已满：请基于已抽帧完成判断，或先告知用户帧预算不足再决定是否调整预算；不得重复请求超额抽帧。"
+	case "import_approval_required":
+		return "目标路径不在本任务冻结导入根内：请提示用户在 VAC 资源工作区手动导入该素材，随后对任务执行 resume 并使用新 idempotency_key 重试。"
+	case "model_output_truncated", "model_request_timeout":
+		return "模型响应超时或截断：缩小单次请求范围或拆分镜头后再执行 resume 重试。"
+	default:
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "工具执行超时：检查剩余任务秒预算或缩小单次渲染/编码范围后，再评估是否 resume。"
+		}
+		return fmt.Sprintf("%s 执行失败：检查本机依赖（Python/FFmpeg/Node/TTS/服务商配置）或通过 run.steps 查看诊断，修复原因后再 resume，勿原样重复调用。", toolName)
+	}
+}
 var errModelOutputTruncated = fmt.Errorf("模型输出达到额度上限，请在服务商设置中调整最大输出 Token: %w", model.ErrInvalidState)
 var errModelRequestTimeout = fmt.Errorf("模型请求超时，请检查连接或调整任务时限: %w", model.ErrInvalidState)
 
@@ -575,6 +608,15 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if art.Kind == "frame" {
+			frames := slices.Clone(r.Frames)
+			for i := range frames {
+				if frames[i].ID == art.ID {
+					frames[i].Inspected = true
+				}
+			}
+			r.Frames = frames
 		}
 		return respond(map[string]any{"artifact": art, "base64": base64.StdEncoding.EncodeToString(raw)})
 	case "run.finish":

@@ -590,7 +590,7 @@ func (s *Service) confirmTaskPlan(r *skill.Run) {
 		r.Plan.FinalizedBy = "agent:" + r.ID
 	}
 	r.Plan.FinalizedAt = &now
-	r.State, r.Reason = "queued", ""
+	r.State, r.Reason, r.RecoveryHint = "queued", "", ""
 }
 
 func (s *Service) UpdateSkillRun(ctx context.Context, actor, id, action string, version int) (skill.Run, error) {
@@ -624,15 +624,18 @@ func (s *Service) UpdateSkillRun(ctx context.Context, actor, id, action string, 
 		r.Plan.FinalizedAt = &now
 		r.State = "queued"
 		r.Reason = ""
+		r.RecoveryHint = ""
 	case "resume":
 		if r.State != "waiting_human" || r.Reason == "plan_confirmation" {
 			return r, model.ErrInvalidState
 		}
 		r.State = "queued"
 		r.Reason = ""
+		r.RecoveryHint = ""
 	case "cancel":
 		r.State = "cancelled"
 		r.Reason = "user_cancelled"
+		r.RecoveryHint = ""
 	default:
 		return r, model.ErrArgument
 	}

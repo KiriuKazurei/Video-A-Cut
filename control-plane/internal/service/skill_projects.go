@@ -509,6 +509,7 @@ func (s *Service) ConfigureSkillHarness(ctx context.Context) error {
 			r.Version++
 			r.State = "waiting_human"
 			r.Reason = "runtime_restarted"
+			r.RecoveryHint = ""
 			if err = s.st.SkillPut(ctx, "run", r.ID, v, r); err != nil {
 				return err
 			}

@@ -130,6 +130,7 @@ type Run struct {
 	ImportRoots             []ImportRootGrant          `json:"import_roots,omitempty"` // frozen at start; a later root is outside this grant
 	State                   string                     `json:"state"`
 	Reason                  string                     `json:"reason,omitempty"`
+	RecoveryHint            string                     `json:"recovery_hint,omitempty"`
 	Owner                   string                     `json:"owner"`
 	Version                 int                        `json:"version"`
 	Steps                   int                        `json:"steps"`
@@ -179,12 +180,13 @@ type EditRequest struct {
 	SourceArtifactSHA string       `json:"source_artifact_sha256"`
 }
 type Frame struct {
-	ID       string  `json:"id"`
-	MediaID  string  `json:"media_id"`
-	PTS      float64 `json:"pts"`
-	Score    float64 `json:"score"`
-	Strategy string  `json:"strategy"`
-	SHA      string  `json:"sha256"`
+	ID        string  `json:"id"`
+	MediaID   string  `json:"media_id"`
+	PTS       float64 `json:"pts"`
+	Score     float64 `json:"score"`
+	Strategy  string  `json:"strategy"`
+	SHA       string  `json:"sha256"`
+	Inspected bool    `json:"inspected,omitempty"`
 }
 type Inspection struct {
 	PlanVersion int      `json:"plan_version"`

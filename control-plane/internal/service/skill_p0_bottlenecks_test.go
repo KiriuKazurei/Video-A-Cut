@@ -357,6 +357,21 @@ print(json.dumps({"ok": True, "duration_seconds": 0.5, "size_bytes": os.path.get
 		t.Fatalf("expected Run B sequence.frames to be forbidden for Run A's generated audio, got: %v", errB)
 	}
 
+	// Step 3.5: read the extracted program frame via artifacts.get before review finish.
+	var frameOut struct {
+		Frames []skill.Frame `json:"frames"`
+	}
+	if err := json.Unmarshal(raw, &frameOut); err != nil || len(frameOut.Frames) != 1 {
+		t.Fatalf("expected 1 frame from sequence.frames, got %s (%v)", raw, err)
+	}
+	getFrameArgs, _ := json.Marshal(map[string]any{"id": frameOut.Frames[0].ID})
+	run, _, err = svc.ExecuteSkillTool(ctx, "agent:combo", run.ID, skill.ToolRequest{
+		Name: "artifacts.get", Arguments: getFrameArgs, ExpectedVersion: run.Version, IdempotencyKey: "combo-get-frame-1",
+	})
+	if err != nil {
+		t.Fatalf("artifacts.get failed: %v", err)
+	}
+
 	// Step 4: run.finish with review:true and assert reviewed metadata.
 	finishArgs, _ := json.Marshal(map[string]any{
 		"sequence_revision": tv.Sequence.Revision,
