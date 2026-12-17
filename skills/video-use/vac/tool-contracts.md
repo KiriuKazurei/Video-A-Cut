@@ -338,7 +338,7 @@ acceptance of the movie.
 
 参数编辑与既有增益线/Inspector共用效果模型，自动保存后直接预览，无需Agent；普通描述修改只进入待生成草稿。多选按时间起点、同起点按轨道顺序排列，显示名称/编号与对应颜色；生成只提交描述发生变化的条。预览和正式导出共用参数解释器，切割/修剪保持原动画速度，正式导出不降采样。
 
-## 精确参数 Schema 补充（0.6.1）
+## 精确参数 Schema 补充（0.6.2）
 
 ### `timeline.edit` 操作字段速查（判别字段 `type`）
 - `track.add`: `{type, kind:"video"|"audio"|"subtitle"|"code", name?, group_id?, order?}`
