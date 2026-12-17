@@ -245,8 +245,27 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, args j
 		subtitleSidecar string
 		subtitleArt     *skill.Artifact
 		presetID        string
+		budgetWarning   string
 	)
 	if !spec.Native {
+		minSec := estimateExportMinimumSeconds(durationSec, spec, view.Sequence)
+		elapsed := run.ElapsedMilliseconds - run.BudgetElapsedBase
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		remainingSec := int64(run.Budget.MaxSeconds) - elapsed/1000
+		if remainingSec < 0 {
+			remainingSec = 0
+		}
+		if minSec > 0 && remainingSec < minSec*3 && !s.sequenceExportCacheReady(run.ProjectID, run.SequenceID, view, spec) {
+			if remainingSec < minSec {
+				if minSec > int64(skillSecondCap) {
+					return nil, fmt.Errorf("剩余任务时间预算不足以完成该规格显式导出（剩余 %ds，保守估算超过单任务 %ds 上限）；请降低导出分辨率、改用 H.264 或使用当前节目预设: %w", remainingSec, skillSecondCap, errExportBudget)
+				}
+				return nil, fmt.Errorf("剩余任务时间预算不足以完成显式导出（剩余 %ds，保守估算至少需要 %ds）；请降低导出分辨率、改用 H.264、使用当前节目预设，或在建任务时提高 max_seconds: %w", remainingSec, minSec, errExportBudget)
+			}
+			budgetWarning = fmt.Sprintf("显式导出剩余时间预算偏紧（剩余 %ds，保守估算 %ds）", remainingSec, minSec)
+		}
 		report, path, err := s.renderSequenceExport(ctx, run.ProjectID, run.SequenceID, view, spec)
 		if err != nil {
 			return nil, err
@@ -333,6 +352,9 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, args j
 	}
 	if subtitleArt != nil {
 		deliverySummary["subtitle_artifact"] = *subtitleArt
+	}
+	if budgetWarning != "" {
+		deliverySummary["budget_warning"] = budgetWarning
 	}
 	out := map[string]any{
 		"completed":         true,

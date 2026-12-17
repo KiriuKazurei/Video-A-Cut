@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -200,6 +201,74 @@ func (spec sequenceEncodeSpec) worker() map[string]any {
 	return body
 }
 
+// estimateExportMinimumSeconds computes a conservative lower bound (in seconds)
+// for an uncached explicit re-encode so finishSequenceEdit can fail fast when
+// the run's remaining second budget cannot plausibly finish encoding.
+func estimateExportMinimumSeconds(durationSec float64, spec sequenceEncodeSpec, seq project.Sequence) int64 {
+	if spec.Native || !finiteScriptTime(durationSec) || durationSec <= 0 {
+		return 0
+	}
+	w, h := spec.Width, spec.Height
+	if w <= 0 || h <= 0 {
+		w, h = seq.Width, seq.Height
+	}
+	if w <= 0 || h <= 0 {
+		w, h = 1280, 720
+	}
+	fw, fh := float64(w), float64(h)
+	if spec.MaxWidth > 0 && spec.MaxHeight > 0 {
+		scale := math.Min(1.0, math.Min(float64(spec.MaxWidth)/fw, float64(spec.MaxHeight)/fh))
+		fw *= scale
+		fh *= scale
+	} else if spec.MaxWidth > 0 && fw > float64(spec.MaxWidth) {
+		scale := float64(spec.MaxWidth) / fw
+		fw *= scale
+		fh *= scale
+	} else if spec.MaxHeight > 0 && fh > float64(spec.MaxHeight) {
+		scale := float64(spec.MaxHeight) / fh
+		fw *= scale
+		fh *= scale
+	}
+	pixelFactor := math.Max(0.25, (fw*fh)/(1280.0*720.0))
+	codecFactor := 1.0
+	if spec.Codec == "hevc" {
+		codecFactor = 2.0
+	}
+	est := math.Ceil(durationSec * 0.15 * pixelFactor * codecFactor)
+	if !finiteScriptTime(est) || est > float64(skillSecondCap+1) {
+		return int64(skillSecondCap + 1)
+	}
+	if est < 1 {
+		return 1
+	}
+	return int64(est)
+}
+
+func (s *Service) sequenceExportOutputDir(projectID, sequenceID, contentVersion string, spec sequenceEncodeSpec) string {
+	key := skillHash(struct {
+		Version string
+		Spec    sequenceEncodeSpec
+	}{contentVersion, spec})
+	return filepath.Join(s.workspace.root, "sequences", projectID, sequenceID, "export-"+key[:16])
+}
+
+func (s *Service) sequenceExportCacheReady(projectID, sequenceID string, view TimelineView, spec sequenceEncodeSpec) bool {
+	if spec.Native || s.workspace == nil {
+		return false
+	}
+	output := s.sequenceExportOutputDir(projectID, sequenceID, view.ContentVersion, spec)
+	raw, err := os.ReadFile(filepath.Join(output, "program.json"))
+	if err != nil {
+		return false
+	}
+	var report SequencePreview
+	if json.Unmarshal(raw, &report) != nil || report.ContentVersion != view.ContentVersion {
+		return false
+	}
+	digest, err := sequenceFileDigest(filepath.Join(output, "program.mp4"))
+	return err == nil && digest == report.SHA256
+}
+
 func (s *Service) renderSequenceExport(ctx context.Context, projectID, sequenceID string, view TimelineView, spec sequenceEncodeSpec) (SequencePreview, string, error) {
 	var report SequencePreview
 	if spec.Native {
@@ -209,14 +278,11 @@ func (s *Service) renderSequenceExport(ctx context.Context, projectID, sequenceI
 	if err != nil {
 		return report, "", err
 	}
-	key := skillHash(struct {
-		Version string
-		Spec    sequenceEncodeSpec
-	}{view.ContentVersion, spec})
-	output := filepath.Join(s.workspace.root, "sequences", projectID, sequenceID, "export-"+key[:16])
+	output := s.sequenceExportOutputDir(projectID, sequenceID, view.ContentVersion, spec)
+	keyBase := filepath.Base(output)
 	var release func()
 	for {
-		release, err = s.acquireScript("sequence-export:" + projectID + ":" + sequenceID + ":" + key[:16])
+		release, err = s.acquireScript("sequence-export:" + projectID + ":" + sequenceID + ":" + keyBase)
 		if err == nil {
 			break
 		}

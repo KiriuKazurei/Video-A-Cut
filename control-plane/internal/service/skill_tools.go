@@ -32,10 +32,13 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 	defer func() { fillBudgetRemaining(&r) }()
 	r, err = s.GetSkillRun(ctx, actor, id)
 	if err != nil {
-		return r, nil, err
+		return skill.Run{}, nil, err
 	}
 	dispatched := false
 	defer func() {
+		if !dispatched && err != nil {
+			r.RecoveryHint = ""
+		}
 		if (dispatched && err != nil) || r.State == "succeeded" || r.State == "cancelled" {
 			err = errors.Join(err, s.releaseTaskTrackLocks(ctx, r.ProjectID, r.SequenceID, r.ID))
 		}
@@ -190,6 +193,10 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 			r.State = "waiting_human"
 			r.Reason = "model_request_timeout"
 			step.Error = r.Reason
+		case errors.Is(toolErr, errExportBudget):
+			r.State = "queued"
+			r.Reason = "export_budget_tight"
+			step.Error = r.Reason
 		case errors.Is(toolErr, model.ErrForbidden):
 			r.State = "waiting_human"
 			r.Reason = "authorization_revoked"
@@ -256,12 +263,15 @@ func (s *Service) ExecuteSkillTool(ctx context.Context, actor, id string, req sk
 }
 
 var errFrameBudget = fmt.Errorf("frame budget exceeded: %w", model.ErrInvalidState)
+var errExportBudget = fmt.Errorf("export budget tight: %w", model.ErrArgument)
 
 // skillRecoveryHint returns a deterministic, non-sensitive next-step guidance
 // string for external Agents when a tool call fails. It never embeds host paths
 // or provider response bodies.
 func skillRecoveryHint(reason, toolName string, err error) string {
 	switch reason {
+	case "export_budget_tight":
+		return "剩余任务时间预算不足以完成显式转码：可改用 program-native、降低导出分辨率或改用 H.264 后用新的 idempotency_key 重试；当前任务仍为 queued 无需 resume。如需长片高规格转码，请新建任务并设置更高的 max_seconds。"
 	case "invalid_tool_arguments":
 		return fmt.Sprintf("检查 %s 参数格式、字段名与范围（核对 vac/tool-contracts.md），修正后使用新的 idempotency_key 重试；当前任务仍为 queued 无需 resume。", toolName)
 	case "context_changed":

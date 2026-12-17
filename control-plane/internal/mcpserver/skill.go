@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/skill"
@@ -232,10 +234,19 @@ func registerSkillTools(server *mcp.Server, svc *service.Service) {
 		r, result, e := svc.ExecuteSkillTool(ctx, mcpSkillActor(ctx), a.RunID, skill.ToolRequest{
 			Name: a.Request.Name, Arguments: args, ExpectedVersion: a.Request.ExpectedVersion, IdempotencyKey: a.Request.IdempotencyKey,
 		})
-		out := map[string]any{"run": r, "result": result}
 		if e != nil {
+			if errors.Is(e, model.ErrForbidden) || errors.Is(e, model.ErrNotFound) {
+				return nil, nil, e
+			}
+			compactRun, runCounts := compactRunForToolResponse(r)
+			out := map[string]any{"run": compactRun, "run_counts": runCounts, "result": result}
+			if r.RecoveryHint != "" {
+				return nil, out, fmt.Errorf("%w | recovery_hint: %s", e, r.RecoveryHint)
+			}
 			return nil, out, e
 		}
+		compactRun, runCounts := compactRunForToolResponse(r)
+		out := map[string]any{"run": compactRun, "run_counts": runCounts, "result": result}
 		if a.Request.Name == "artifacts.get" {
 			var payload struct {
 				Artifact skill.Artifact `json:"artifact"`
@@ -262,4 +273,33 @@ func registerSkillTools(server *mcp.Server, svc *service.Service) {
 		}
 		return nil, out, nil
 	})
+}
+
+// compactRunForToolResponse strips unbounded per-step growth fields (historical
+// frames, frame PNG artifact entries, summary body, and raw code candidates)
+// from skill_runs.tool responses so long Agent runs stay constant-size per step.
+// Core state, budget, plan, inspection, and non-frame delivery artifacts remain
+// intact; full history is always available via skill_runs.get / artifacts.list.
+func compactRunForToolResponse(r skill.Run) (skill.Run, map[string]int) {
+	totalFrames := len(r.Frames)
+	totalArtifacts := len(r.Artifacts)
+	keptArtifacts := make([]skill.Artifact, 0, min(len(r.Artifacts), 8))
+	omittedFrames := 0
+	for _, a := range r.Artifacts {
+		if a.Kind == "frame" {
+			omittedFrames++
+			continue
+		}
+		keptArtifacts = append(keptArtifacts, a)
+	}
+	r.Frames = []skill.Frame{}
+	r.Artifacts = keptArtifacts
+	r.Summary = nil
+	r.CodeCandidates = nil
+	counts := map[string]int{
+		"frames":                  totalFrames,
+		"artifacts":               totalArtifacts,
+		"frame_artifacts_omitted": omittedFrames,
+	}
+	return r, counts
 }

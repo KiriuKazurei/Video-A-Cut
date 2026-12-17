@@ -275,11 +275,15 @@ func testSkillMCPSDKMediaEditingLifecycle(t *testing.T, local bool) {
 		return out.Result, result
 	}
 	tool("media.list", map[string]any{})
-	tool("media.get_frames", map[string]any{})
-	if len(run.Frames) == 0 {
-		t.Fatal("no extracted frames")
+	framesRaw, _ := tool("media.get_frames", map[string]any{})
+	var extracted struct {
+		Frames []skill.Frame `json:"frames"`
 	}
-	frame, result := tool("artifacts.get", map[string]any{"id": run.Frames[0].ID})
+	if err := json.Unmarshal(framesRaw, &extracted); err != nil || len(extracted.Frames) == 0 {
+		t.Fatalf("no extracted frames: %s (%v)", framesRaw, err)
+	}
+	firstFrameID := extracted.Frames[0].ID
+	frame, result := tool("artifacts.get", map[string]any{"id": firstFrameID})
 	var imagePayload struct {
 		Artifact skill.Artifact `json:"artifact"`
 	}
@@ -306,10 +310,14 @@ func testSkillMCPSDKMediaEditingLifecycle(t *testing.T, local bool) {
 	t.Logf("MCP frame delivery: %d decoded bytes, %d native image content blocks", len(decoded), images)
 	tool("summaries.submit", map[string]any{
 		"model": "deterministic-client-fixture", "narrative": "Shared fixture coverage", "beats": []string{"Opening"},
-		"timeline": []any{map[string]any{"media_id": view.Media[0].ID, "start": 0, "end": .5, "description": "Fixture evidence", "confidence": "low", "frame_ids": []string{run.Frames[0].ID}}},
+		"timeline": []any{map[string]any{"media_id": view.Media[0].ID, "start": 0, "end": .5, "description": "Fixture evidence", "confidence": "low", "frame_ids": []string{firstFrameID}}},
 	})
-	if len(run.Summary) == 0 {
-		t.Fatal("MCP summary not persisted")
+	var fullAfterSummary struct {
+		Run skill.Run `json:"run"`
+	}
+	call("skill_runs.get", map[string]any{"run_id": run.ID}, &fullAfterSummary)
+	if len(fullAfterSummary.Run.Summary) == 0 || len(fullAfterSummary.Run.Frames) == 0 {
+		t.Fatalf("MCP summary/frames not persisted in skill_runs.get: summary=%d frames=%d", len(fullAfterSummary.Run.Summary), len(fullAfterSummary.Run.Frames))
 	}
 	plan := skill.Plan{Body: "Opening\n\nEnding", Segments: []skill.Segment{{MediaID: view.Media[0].ID, Start: 0, End: .5}, {MediaID: view.Media[0].ID, Start: .5, End: 1}}}
 	tool("scripts.propose", plan)
