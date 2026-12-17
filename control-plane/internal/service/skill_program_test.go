@@ -293,10 +293,12 @@ func TestSequenceFramesRejectBudgetIsolationAndUnreviewedFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, _, err = programTool(t, svc, run, "timeline.edit", "insert-b", map[string]any{"sequence_id": sequenceID, "command": project.Command{
+	// A human adds an unfrozen clip directly to the timeline after the run started;
+	// Agent timeline.edit already rejects unfrozen media, and sequence.frames must reject it too.
+	_, err = svc.TimelineCommand(ctx, "human:window", projectID, sequenceID, project.Command{
 		Session: current.Session, ExpectedRevision: current.Sequence.Revision, IdempotencyKey: "insert-b",
 		Operations: []project.Operation{{Type: "clip.insert", TrackID: current.Sequence.Tracks[1].ID, ResourceID: extra.ID, At: 30}},
-	}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

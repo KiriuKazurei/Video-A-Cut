@@ -6,7 +6,9 @@ package service
 import (
 	"context"
 	"log/slog"
+	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -91,6 +93,21 @@ type Service struct {
 	// the wall clock; SetClock lets tests move time without sleeping.
 	clock   func() time.Time
 	clockMu sync.RWMutex
+
+	// fileHashMu guards stat-keyed SHA-256 digests so repeated skill run checks
+	// do not re-read multi-gigabyte source media from disk when file identity,
+	// size and mtime are unchanged and past the filesystem mtime settle window.
+	fileHashMu sync.RWMutex
+	fileHashes map[string]cachedFileHash
+	// fileHashReads is a test-only observability counter for actual disk hash reads.
+	fileHashReads atomic.Int64
+}
+
+type cachedFileHash struct {
+	info    os.FileInfo
+	size    int64
+	modTime int64
+	sha256  string
 }
 
 // New returns a Service backed by st with no bus attached. SetBus attaches

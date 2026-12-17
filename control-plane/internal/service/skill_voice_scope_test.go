@@ -19,13 +19,22 @@ func TestGeneratedNarrationStaysOutsideConfirmedSetAndInsideTheRun(t *testing.T)
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed")
+	py := ""
+	for _, candidate := range []string{"python", "python3"} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			if exec.Command(path, "--version").Run() == nil {
+				py = path
+				break
+			}
+		}
+	}
+	if py == "" {
+		t.Skip("python not installed")
 	}
 	svc, root := avpWorkspaceFixture(t)
 	ctx := t.Context()
 	fake := writeFakeTTS(t, root, 0.4, 0.4)
-	if err := svc.ConfigureTTS("python3", fake); err != nil {
+	if err := svc.ConfigureTTS(py, fake); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(svc.CloseTTS)

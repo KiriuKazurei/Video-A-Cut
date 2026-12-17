@@ -21,7 +21,7 @@
 | `sequences.get` | `{project_id,sequence_id}` | `sequence`（含 `revision`）、`session`、`project_revision`、`content_version` |
 | `references.list` | `{project_id,sequence_id?}` | 素材与标记候选；保留具体类型和稳定ID |
 | `references.resolve` | `{project_id,references:[...]}` | 解析显式引用到源时间/帧；失效不会按同名替换 |
-| `tts.capabilities` | `{}` | 查询本地 SAPI / StepFun 可用音色、就绪状态与能力，不泄露密钥 |
+| `tts.capabilities` | `{}` | 查询支持的引擎（`sapi`/`stepfun`/`openai`/`http-get`）、可用音色与就绪状态，不泄露密钥 |
 | `tts.templates` | `{}` | 查询已保存的配音模板（`template_id`、`revision`、`settings`），供 `scripts.voice` 使用 |
 | `fonts.list` | `{}` | 查询系统可用字幕字体列表，供字幕片段与样式设置参考 |
 | `skill_runs.list` | `{project_id?,state?}` | 列出当前工程中本人拥有或可领取的 `external_mcp` 任务（如界面排队的任务或租约已过期任务） |
@@ -65,7 +65,7 @@
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |
 | `scripts.propose` | `{body,segments:[{media_id,start,end,narration,subtitles_enabled?}],subtitles,references?}` | 按段提出计划，由任务Agent确认并继续；1–20段，每段.1–120源秒；正文空行分段与segments对应 |
 | `scripts.voice` | `{segment_index,enabled,settings,offset_seconds?,accept_external?}` | 扁平计划的段配音设置；也可用公开 `skill_runs.edit action:voice`。`scripts.propose` 会清掉提案里的配音字段。先调用 `tts.capabilities` / `tts.templates` 获取可用音色与模板，不猜提供方和音色名 |
-| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前 SAPI / StepFun 在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name}`。该资源不标为人工批准，也不写入工程已确认可见集；只加入本任务冻结快照。再用 `timeline.edit` 的 `clip.insert` 放到音轨。快照以外的素材会被拒绝。不写扁平计划的 voice 字段，不接受文件路径 |
+| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前已配置的 `sapi` / `stepfun` / `openai` / `http-get` 引擎在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name}`。该资源不标为人工批准，也不写入工程已确认可见集；只加入本任务冻结快照。再用 `timeline.edit` 的 `clip.insert` 放到音轨。快照以外的素材会被拒绝。不写扁平计划的 voice 字段，不接受文件路径 |
 | `renders.create` | `{}` | 该确定计划版本的MP4和Premiere包，不能含待处理 edit_request |
 | `renders.inspect` | `{}` | 当前计划检查与首/尾/切点帧ID；质量状态 passed/failed/not_checked，黑屏/静音为提示 |
 | `artifacts.list` | `{}` | 已登记产物ID/名称/类型/大小/SHA/plan_version |

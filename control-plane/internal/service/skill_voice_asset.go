@@ -226,21 +226,23 @@ func (s *Service) removeGeneratedAsset(ctx context.Context, projectID, id string
 	}
 }
 
-func (s *Service) generatedMediaIntact(projectID string, m skill.Media) error {
+func (s *Service) generatedMediaIntact(ctx context.Context, projectID string, m skill.Media) error {
 	r, err := s.ProjectResource(projectID, m.ID)
 	if err != nil || r.Removed || r.Missing || r.Kind != m.Kind {
 		return fmt.Errorf("本任务生成的素材已变化: %w", model.ErrConflict)
 	}
-	sum, err := sequenceFileDigest(r.Source.OriginalPath)
+	sum, err := s.cachedFileSHA256(ctx, r.Source.OriginalPath)
 	if err != nil || sum != m.SHA || !finiteScriptTime(r.Out) || r.Out+1e-3 < m.Out || m.Out+1e-3 < r.Out {
 		return fmt.Errorf("本任务生成的素材已变化: %w", model.ErrConflict)
 	}
 	return nil
 }
 
-func skillEditStaysInSnapshot(snap harnessSnapshot, cmd project.Command) error {
-	allowed := map[string]bool{}
-	for _, m := range append(append([]skill.Media{}, snap.Media...), snap.Generated...) {
+// snapshotAllowedMedia returns all resource and asset IDs authorized for this
+// run: frozen visible project media plus media generated within this run.
+func snapshotAllowedMedia(snap harnessSnapshot) map[string]bool {
+	allowed := make(map[string]bool, (len(snap.Media)+len(snap.Generated))*2)
+	for _, m := range snap.Media {
 		if m.ID != "" {
 			allowed[m.ID] = true
 		}
@@ -248,6 +250,19 @@ func skillEditStaysInSnapshot(snap harnessSnapshot, cmd project.Command) error {
 			allowed[m.AssetID] = true
 		}
 	}
+	for _, m := range snap.Generated {
+		if m.ID != "" {
+			allowed[m.ID] = true
+		}
+		if m.AssetID != "" {
+			allowed[m.AssetID] = true
+		}
+	}
+	return allowed
+}
+
+func skillEditStaysInSnapshot(snap harnessSnapshot, cmd project.Command) error {
+	allowed := snapshotAllowedMedia(snap)
 	for _, op := range cmd.Operations {
 		ids := []string{}
 		if op.ResourceID != "" {

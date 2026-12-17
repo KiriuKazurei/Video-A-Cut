@@ -51,15 +51,31 @@ func (s *Service) ListProjects(ctx context.Context) ([]json.RawMessage, error) {
 	return s.st.SkillList(ctx, "project")
 }
 func (s *Service) GetProject(ctx context.Context, id string) (skill.Project, error) {
+	if !s.WorkspaceEnabled() {
+		var p skill.Project
+		err := s.st.SkillGet(ctx, "project", id, &p)
+		return p, err
+	}
+	p, _, _, err := s.projectWithMedia(ctx, id)
+	return p, err
+}
+
+// projectWithMedia loads the skill.Project and computes its current visible
+// media snapshot in a single pass, avoiding repeated full-file hashing when
+// callers need both project metadata and media digests.
+func (s *Service) projectWithMedia(ctx context.Context, id string) (skill.Project, []skill.Media, map[string]string, error) {
 	var p skill.Project
 	if s.WorkspaceEnabled() && (id == "" || id != s.CurrentProjectID()) {
-		return p, model.ErrNotFound
+		return p, nil, nil, model.ErrNotFound
 	}
 	err := s.st.SkillGet(ctx, "project", id, &p)
-	if err == nil && s.WorkspaceEnabled() {
+	if err != nil {
+		return p, nil, nil, err
+	}
+	if s.WorkspaceEnabled() {
 		resources, e := s.ProjectResources(id)
 		if e != nil {
-			return p, e
+			return p, nil, nil, e
 		}
 		p.Visible = []string{}
 		for _, resource := range resources {
@@ -68,15 +84,20 @@ func (s *Service) GetProject(ctx context.Context, id string) (skill.Project, err
 			}
 		}
 		slices.Sort(p.Visible)
-		media, _, e := s.projectMedia(ctx, p)
+		media, paths, e := s.projectMedia(ctx, p)
 		if e != nil {
-			return p, e
+			return p, nil, nil, e
 		}
 		p.ConfirmedSHA = projectSHA(p, media)
 		p.ExternalAuthorized = true
 		p.TranscriptionAuthorized = true
+		return p, media, paths, nil
 	}
-	return p, err
+	media, paths, e := s.projectMedia(ctx, p)
+	if e != nil {
+		return p, nil, nil, e
+	}
+	return p, media, paths, nil
 }
 
 type ProjectRequest struct {
@@ -256,6 +277,120 @@ type harnessSnapshot struct {
 	Generated []skill.Media     `json:"generated,omitempty"`
 }
 
+const (
+	fileHashCacheMaxEntries   = 1024
+	fileHashMtimeSettleWindow = 100 * time.Millisecond
+)
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func (s *Service) cachedFileSHA256(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(path)
+	info, err := os.Stat(clean)
+	if err != nil {
+		s.fileHashMu.Lock()
+		delete(s.fileHashes, clean)
+		s.fileHashMu.Unlock()
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		s.fileHashMu.Lock()
+		delete(s.fileHashes, clean)
+		s.fileHashMu.Unlock()
+		return "", fmt.Errorf("media path is not a regular file: %w", model.ErrConflict)
+	}
+	size := info.Size()
+	modTime := info.ModTime().UnixNano()
+	// Both reading and writing the cache require mtime to be older than the OS
+	// filesystem mtime tick window (~15.6ms on Windows), which eliminates both
+	// racy-clean same-tick rewrites and future-mtime poisoning.
+	if time.Since(info.ModTime()) >= fileHashMtimeSettleWindow {
+		s.fileHashMu.RLock()
+		cached, ok := s.fileHashes[clean]
+		s.fileHashMu.RUnlock()
+		if ok && cached.size == size && cached.modTime == modTime && os.SameFile(cached.info, info) {
+			return cached.sha256, nil
+		}
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		s.fileHashMu.Lock()
+		delete(s.fileHashes, clean)
+		s.fileHashMu.Unlock()
+		return "", err
+	}
+	before, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return "", err
+	}
+	if !before.Mode().IsRegular() {
+		f.Close()
+		return "", fmt.Errorf("media path is not a regular file: %w", model.ErrConflict)
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, contextReader{ctx: ctx, r: f})
+	if err != nil {
+		f.Close()
+		return "", err
+	}
+	after, err := f.Stat()
+	f.Close()
+	if err != nil {
+		return "", err
+	}
+	pathAfter, err := os.Stat(clean)
+	if err != nil {
+		s.fileHashMu.Lock()
+		delete(s.fileHashes, clean)
+		s.fileHashMu.Unlock()
+		return "", err
+	}
+	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || !os.SameFile(before, pathAfter) {
+		s.fileHashMu.Lock()
+		delete(s.fileHashes, clean)
+		s.fileHashMu.Unlock()
+		return "", fmt.Errorf("media file changed during digest: %w", model.ErrConflict)
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	s.fileHashReads.Add(1)
+	afterMod := after.ModTime().UnixNano()
+	if time.Since(after.ModTime()) >= fileHashMtimeSettleWindow {
+		s.fileHashMu.Lock()
+		if s.fileHashes == nil {
+			s.fileHashes = make(map[string]cachedFileHash, 64)
+		} else if len(s.fileHashes) >= fileHashCacheMaxEntries {
+			// Evict a quarter of entries rather than clearing the whole active project cache.
+			if _, exists := s.fileHashes[clean]; !exists {
+				for k := range s.fileHashes {
+					delete(s.fileHashes, k)
+					if len(s.fileHashes) <= fileHashCacheMaxEntries*3/4 {
+						break
+					}
+				}
+			}
+		}
+		if cur, exists := s.fileHashes[clean]; !exists || !os.SameFile(cur.info, pathAfter) || cur.modTime <= afterMod {
+			s.fileHashes[clean] = cachedFileHash{info: pathAfter, size: after.Size(), modTime: afterMod, sha256: sum}
+		}
+		s.fileHashMu.Unlock()
+	}
+	return sum, nil
+}
+
 func (s *Service) projectMedia(ctx context.Context, p skill.Project) ([]skill.Media, map[string]string, error) {
 	assets := []model.Asset{}
 	for _, id := range p.Visible {
@@ -275,20 +410,11 @@ func (s *Service) projectMedia(ctx context.Context, p skill.Project) ([]skill.Me
 	media := []skill.Media{}
 	paths := map[string]string{}
 	for _, m := range list {
-		if err = ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		f, err := os.Open(m.Path)
+		sum, err := s.cachedFileSHA256(ctx, m.Path)
 		if err != nil {
 			return nil, nil, err
 		}
-		h := sha256.New()
-		_, err = io.Copy(h, f)
-		f.Close()
-		if err != nil {
-			return nil, nil, err
-		}
-		media = append(media, skill.Media{Kind: m.Kind, ID: m.ID, AssetID: m.AssetID, Name: m.Name, In: m.In, Out: m.Out, SHA: hex.EncodeToString(h.Sum(nil))})
+		media = append(media, skill.Media{Kind: m.Kind, ID: m.ID, AssetID: m.AssetID, Name: m.Name, In: m.In, Out: m.Out, SHA: sum})
 		paths[m.ID] = m.Source
 	}
 	return media, paths, nil
@@ -302,11 +428,7 @@ func projectSHA(p skill.Project, media []skill.Media) string {
 	}{2, p.ID, p.Visible, media})
 }
 func (s *Service) ProjectVisibleSet(ctx context.Context, id string) (skill.VisibleSet, error) {
-	p, err := s.GetProject(ctx, id)
-	if err != nil {
-		return skill.VisibleSet{}, err
-	}
-	media, _, err := s.projectMedia(ctx, p)
+	p, media, _, err := s.projectWithMedia(ctx, id)
 	if err != nil {
 		return skill.VisibleSet{}, err
 	}

@@ -127,7 +127,17 @@ func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.Ru
 	if req.Mode != "external_mcp" && req.Mode != "builtin_api" {
 		return r, model.ErrArgument
 	}
-	p, err := s.GetProject(ctx, req.ProjectID)
+	var (
+		p     skill.Project
+		media []skill.Media
+		paths map[string]string
+		err   error
+	)
+	if s.WorkspaceEnabled() {
+		p, media, paths, err = s.projectWithMedia(ctx, req.ProjectID)
+	} else {
+		p, err = s.GetProject(ctx, req.ProjectID)
+	}
 	if err != nil {
 		return r, err
 	}
@@ -158,9 +168,19 @@ func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.Ru
 			}
 		}
 	}
-	view, err := s.ProjectVisibleSet(ctx, p.ID)
-	if err != nil {
-		return r, err
+	if !s.WorkspaceEnabled() {
+		media, paths, err = s.projectMedia(ctx, p)
+		if err != nil {
+			return r, err
+		}
+	}
+	visibleSHA := projectSHA(p, media)
+	view := skill.VisibleSet{
+		ProjectID:    p.ID,
+		ScopeVersion: 2,
+		SHA:          visibleSHA,
+		Confirmed:    visibleSHA == p.ConfirmedSHA,
+		Media:        media,
 	}
 	if !view.Confirmed || req.VisibleSHA != view.SHA {
 		return r, fmt.Errorf("confirm the nonempty project visible set: %w", model.ErrForbidden)
@@ -231,10 +251,6 @@ func (s *Service) CreateSkillRun(ctx context.Context, actor string, req skill.Ru
 		}
 	} else if req.Mode == "builtin_api" {
 		return r, fmt.Errorf("builtin Agent requires a configured profile: %w", model.ErrArgument)
-	}
-	_, paths, err := s.projectMedia(ctx, p)
-	if err != nil {
-		return r, err
 	}
 	if len(req.CodeTargets) > 0 {
 		if len(req.CodeTargets) > 32 || req.Strategy != "draw" || (req.CodeAction != "describe" && req.CodeAction != "regenerate") {
@@ -353,7 +369,14 @@ func (s *Service) checkSkillRun(ctx context.Context, r skill.Run) (harnessSnapsh
 	if r.AgentRole != "" && r.LeaseUntil != nil && s.autoNow().After(*r.LeaseUntil) {
 		return snap, model.ErrLeaseExpired
 	}
-	p, err := s.GetProject(ctx, r.ProjectID)
+	var p skill.Project
+	var media []skill.Media
+	var err error
+	if s.WorkspaceEnabled() {
+		p, media, _, err = s.projectWithMedia(ctx, r.ProjectID)
+	} else {
+		p, err = s.GetProject(ctx, r.ProjectID)
+	}
 	if err != nil {
 		return snap, err
 	}
@@ -382,10 +405,6 @@ func (s *Service) checkSkillRun(ctx context.Context, r skill.Run) (harnessSnapsh
 		return snap, err
 	}
 	if s.WorkspaceEnabled() {
-		media, _, err := s.projectMedia(ctx, p)
-		if err != nil {
-			return snap, err
-		}
 		current := map[string]skill.Media{}
 		for _, item := range media {
 			current[item.ID] = item
@@ -397,7 +416,7 @@ func (s *Service) checkSkillRun(ctx context.Context, r skill.Run) (harnessSnapsh
 			}
 		}
 		for _, generated := range snap.Generated {
-			if err = s.generatedMediaIntact(r.ProjectID, generated); err != nil {
+			if err = s.generatedMediaIntact(ctx, r.ProjectID, generated); err != nil {
 				return snap, err
 			}
 		}
@@ -405,12 +424,15 @@ func (s *Service) checkSkillRun(ctx context.Context, r skill.Run) (harnessSnapsh
 	if snap.Package.SHA != r.SkillSHA || packageSHA(snap.Package) != r.SkillSHA {
 		return snap, model.ErrConflict
 	}
-	view, err := s.ProjectVisibleSet(ctx, p.ID)
-	if err != nil {
-		return snap, err
-	}
-	if !s.WorkspaceEnabled() && (!view.Confirmed || view.SHA != r.VisibleSHA) {
-		return snap, model.ErrConflict
+	if !s.WorkspaceEnabled() {
+		media, _, err = s.projectMedia(ctx, p)
+		if err != nil {
+			return snap, err
+		}
+		sha := projectSHA(p, media)
+		if sha != p.ConfirmedSHA || sha != r.VisibleSHA {
+			return snap, model.ErrConflict
+		}
 	}
 	if r.ProfileID != "" {
 		profile, sha, e := s.GetProcessingProfile(ctx, r.ProfileID, r.ProfileRevision)

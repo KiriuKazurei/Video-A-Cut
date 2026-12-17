@@ -31,6 +31,7 @@ type TTSCapabilities struct {
 	MediaReady       bool        `json:"media_ready"`
 	PitchAvailable   bool        `json:"pitch_available"`
 	CredentialsReady bool        `json:"credentials_ready"`
+	Engines          []string    `json:"engines"`
 	SAPIVoices       []string    `json:"sapi_voices"`
 	StepVoices       []tts.Voice `json:"stepfun_voices"`
 	Message          string      `json:"message,omitempty"`
@@ -175,7 +176,7 @@ func (s *Service) TTSCapabilities(ctx context.Context, tokenEnv string) (TTSCapa
 	if spec.Validate() != nil {
 		return TTSCapabilities{}, model.ErrArgument
 	}
-	out := TTSCapabilities{SAPIVoices: []string{}, StepVoices: tts.StepVoices, CredentialsReady: os.Getenv(name) != ""}
+	out := TTSCapabilities{Engines: []string{"sapi", "stepfun", "openai", "http-get"}, SAPIVoices: []string{}, StepVoices: tts.StepVoices, CredentialsReady: os.Getenv(name) != ""}
 	r := s.ttsRuntime
 	if r == nil || !r.ready {
 		out.Message = "需配置 TTS Python 运行目录与交付根目录"

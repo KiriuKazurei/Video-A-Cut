@@ -42,15 +42,7 @@ func sequenceEndFrame(seq project.Sequence) int64 {
 }
 
 func (s *Service) sequenceMediaAllowed(projectID string, seq project.Sequence, snap harnessSnapshot) error {
-	allowed := map[string]bool{}
-	for _, item := range snap.Media {
-		if item.ID != "" {
-			allowed[item.ID] = true
-		}
-		if item.AssetID != "" {
-			allowed[item.AssetID] = true
-		}
-	}
+	allowed := snapshotAllowedMedia(snap)
 	for _, track := range sequenceTracks(seq) {
 		for _, clip := range track.Clips {
 			if clip.ResourceID == "" {
