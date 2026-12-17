@@ -331,7 +331,9 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 	switch name {
 	case "timeline.read":
 		var req struct {
-			SequenceID string `json:"sequence_id"`
+			SequenceID           string `json:"sequence_id"`
+			IncludeAudioMixHints bool   `json:"include_audio_mix_hints,omitempty"`
+			IncludeQualityHints  bool   `json:"include_quality_hints,omitempty"`
 		}
 		if e := decodeSkillArgs(args, &req); e != nil {
 			return nil, e
@@ -344,6 +346,15 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 			return nil, e
 		}
 		v.History = nil
+		if req.IncludeQualityHints || req.IncludeAudioMixHints {
+			genIDs := generatedMediaIDSet(snap)
+			if req.IncludeQualityHints {
+				v.AdvisoryIssues = analyzeSequenceEditorialQuality(v.Sequence, genIDs)
+			}
+			if req.IncludeAudioMixHints {
+				v.AudioMixHints = buildAudioDuckingHints(v.Sequence, genIDs)
+			}
+		}
 		return respond(v)
 	case "references.resolve":
 		var req struct {
@@ -638,7 +649,7 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 			return respond(map[string]bool{"completed": true})
 		}
 		if r.StructuredEdit && r.Plan == nil {
-			v, e := s.finishSequenceEdit(ctx, r, args)
+			v, e := s.finishSequenceEdit(ctx, r, snap, args)
 			if e != nil {
 				return nil, e
 			}

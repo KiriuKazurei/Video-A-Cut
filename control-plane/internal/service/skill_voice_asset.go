@@ -138,12 +138,16 @@ func (s *Service) synthesizeSkillVoice(ctx context.Context, r *skill.Run, args j
 		return nil, err
 	}
 	remove = false
-	return json.Marshal(map[string]any{
+	out := map[string]any{
 		"asset_id":    resource.ID,
 		"resource_id": resource.ID,
 		"duration":    resource.Out,
 		"name":        resource.Name,
-	})
+	}
+	if segs := estimateNarrationSegments(text, resource.Out); len(segs) > 0 {
+		out["segments"] = segs
+	}
+	return json.Marshal(out)
 }
 
 func narrationDurationOK(probed project.Resource, reported float64) error {

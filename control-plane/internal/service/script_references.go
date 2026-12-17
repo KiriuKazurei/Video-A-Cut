@@ -196,7 +196,20 @@ func sequenceStructureSummary(seq project.Sequence) map[string]any {
 	}
 }
 
-func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, args json.RawMessage) (map[string]any, error) {
+func generatedMediaIDSet(snap harnessSnapshot) map[string]bool {
+	ids := make(map[string]bool, len(snap.Generated)*2)
+	for _, m := range snap.Generated {
+		if m.ID != "" {
+			ids[m.ID] = true
+		}
+		if m.AssetID != "" {
+			ids[m.AssetID] = true
+		}
+	}
+	return ids
+}
+
+func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap harnessSnapshot, args json.RawMessage) (map[string]any, error) {
 	var req struct {
 		Revision       uint64                 `json:"sequence_revision"`
 		ContentVersion string                 `json:"content_version"`
@@ -338,6 +351,7 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, args j
 		"program_frame_ids":   programFrames,
 		"inspected_frame_ids": inspectedIDs,
 	}
+	advisoryIssues := analyzeSequenceEditorialQuality(view.Sequence, generatedMediaIDSet(snap))
 	deliverySummary := map[string]any{
 		"sequence_id":       run.SequenceID,
 		"sequence_revision": view.Sequence.Revision,
@@ -348,6 +362,7 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, args j
 		"review_evidence":   reviewEvidence,
 		"artifact":          artifact,
 		"basic_quality":     basicQuality,
+		"advisory_issues":   advisoryIssues,
 		"human_acceptance":  "not_checked",
 	}
 	if subtitleArt != nil {

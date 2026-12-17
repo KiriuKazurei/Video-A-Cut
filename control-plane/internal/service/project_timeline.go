@@ -24,11 +24,13 @@ type TimelineHistory struct {
 	Applied bool   `json:"applied"`
 }
 type TimelineView struct {
-	Session         string            `json:"session"`
-	ProjectRevision uint64            `json:"project_revision"`
-	Sequence        project.Sequence  `json:"sequence"`
-	History         []TimelineHistory `json:"history"`
-	ContentVersion  string            `json:"content_version"`
+	Session         string                 `json:"session"`
+	ProjectRevision uint64                 `json:"project_revision"`
+	Sequence        project.Sequence       `json:"sequence"`
+	History         []TimelineHistory      `json:"history"`
+	ContentVersion  string                 `json:"content_version"`
+	AdvisoryIssues  []AdvisoryQualityIssue `json:"advisory_issues,omitempty"`
+	AudioMixHints   []AudioDuckingHint     `json:"audio_mix_hints,omitempty"`
 }
 type timelineReceipt struct {
 	Hash string
@@ -61,7 +63,13 @@ func timelineView(doc *project.AvpDocument, seq project.Sequence, session string
 			}
 		}
 	}
-	return TimelineView{session, revision, seq, history, sequenceContentVersion(doc, seq)}
+	return TimelineView{
+		Session:         session,
+		ProjectRevision: revision,
+		Sequence:        seq,
+		History:         history,
+		ContentVersion:  sequenceContentVersion(doc, seq),
+	}
 }
 func sequenceContentVersion(doc *project.AvpDocument, seq project.Sequence) string {
 	// UI state, marker labels and undo history do not change picture or sound.

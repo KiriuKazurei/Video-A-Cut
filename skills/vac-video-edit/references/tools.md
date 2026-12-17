@@ -65,20 +65,20 @@
 | `summaries.submit` | `{model,narrative,beats:[string],timeline:[{media_id,start,end,description,confidence,frame_ids}]}` | 视觉证据摘要；confidence 为 low/medium/high，每项帧必须来自对应素材及窗口 |
 | `scripts.propose` | `{body,segments:[{media_id,start,end,narration,subtitles_enabled?}],subtitles,references?}` | 按段提出计划，由任务Agent确认并继续；1–20段，每段.1–120源秒；正文空行分段与segments对应 |
 | `scripts.voice` | `{segment_index,enabled,settings,offset_seconds?,accept_external?}` | 扁平计划的段配音设置；也可用公开 `skill_runs.edit action:voice`。`scripts.propose` 会清掉提案里的配音字段。先调用 `tts.capabilities` / `tts.templates` 获取可用音色与模板，不猜提供方和音色名 |
-| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前已配置的 `sapi` / `stepfun` / `openai` / `http-get` 引擎在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name}`。该资源不标为人工批准，也不写入工程已确认可见集；只加入本任务冻结快照。再用 `timeline.edit` 的 `clip.insert` 放到音轨。快照以外的素材会被拒绝。不写扁平计划的 voice 字段，不接受文件路径 |
+| `voice.synthesize` | `{text,settings,name?}` | 结构化时间线旁白。用当前已配置的 `sapi` / `stepfun` / `openai` / `http-get` 引擎在打开的工程里生成一条音频资源，返回 `{asset_id,resource_id,duration,name,segments?}`（`segments` 为按实测总时长与标点权重估算的分句起止秒，便于对齐镜头与字幕）。该资源不标为人工批准，也不写入工程已确认可见集；只加入本任务冻结快照。再用 `timeline.edit` 的 `clip.insert` 放到音轨。快照以外的素材会被拒绝。不写扁平计划的 voice 字段，不接受文件路径 |
 | `renders.create` | `{}` | 该确定计划版本的MP4和Premiere包，不能含待处理 edit_request |
 | `renders.inspect` | `{}` | 当前计划检查与首/尾/切点帧ID；质量状态 passed/failed/not_checked，黑屏/静音为提示 |
 | `artifacts.list` | `{}` | 已登记产物ID/名称/类型/大小/SHA/plan_version |
 | `artifacts.get` | `{id}` | 帧返回原生MCP图片，必须实际看图；文字转录返回base64 JSON。帧上限16MiB，转录256KiB；不能当任意文件下载工具 |
 | `renders.review` | `{plan_version,frame_ids,verdict,issues}` | 先读取inspect的每张图；原顺序完整frame_ids。verdict passed/needs_changes，passed的issues必须为空；最多20条问题 |
 | `run.steps` | `{}` | 本任务工具结果与失败诊断；不提供人工历史 |
-| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?,review?,save_delivery_copy?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列，默认在工作区模式下附带只读可编辑工程副本（`delivery-project.avp`，不覆盖用户原 AVP 也不改变 `dirty` 状态）并返回结构化 `delivery_summary`。`review:true` 时必须已用 `sequence.frames` 抽取该 `content_version` 并通过 `artifacts.get` 实际读取（超过 2 秒序列至少读取 2 个不同时间点），否则仍为 queued；省略 `review` 时直接交付。`export` 省略或 `preset_id:program-native` 时复制当前节目预览，可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。局部代码任务以目标写入为准 |
+| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?,review?,save_delivery_copy?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列，默认在工作区模式下附带只读可编辑工程副本（`delivery-project.avp`，不覆盖用户原 AVP 也不改变 `dirty` 状态）并返回结构化 `delivery_summary`（含 `advisory_issues` 确定性剪辑质量诊断）。`review:true` 时必须已用 `sequence.frames` 抽取该 `content_version` 并通过 `artifacts.get` 实际读取（超过 2 秒序列至少读取 2 个不同时间点），否则仍为 queued；省略 `review` 时直接交付。`export` 省略或 `preset_id:program-native` 时复制当前节目预览，可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。局部代码任务以目标写入为准 |
 
 ## 时间线与绘制
 
 | 名称 | arguments | 结果/限制 |
 |---|---|---|
-| `timeline.read` | `{sequence_id?}` | 目标序列当前 TimelineView，无人工历史 |
+| `timeline.read` | `{sequence_id?,include_quality_hints?,include_audio_mix_hints?}` | 目标序列当前 TimelineView，无人工历史；可选附带确定性 `advisory_issues`（字幕过短/过长/过快/重叠与未避让 BGM 预警）和可直接喂给 `timeline.edit` 的 `audio_mix_hints`（标准 `gain_keyframes` 音乐避让建议） |
 | `references.resolve` | `{references:[...]}` | 运行内引用解析；不同于公开入口，不带project_id |
 | `timeline.edit` | `{sequence_id,command:{session,expected_revision,idempotency_key,label,operations:[...]}}` | 原子事务；`expected_revision` 是序列revision，操作判别字段 `type` |
 | `draw.capabilities` | `{}` | 实际文档schema、引擎/版本、节点与未支持能力 |
