@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkDraw,renderDraw,drawBrowser} from '../src/draw-runtime.mjs';
@@ -11,6 +11,8 @@ import {guardPage} from '../src/draw-network.mjs';
 import {spawn,execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {prepareImages} from '../src/draw-images.mjs';
+import {drawFrameVisualSignature,prepareDrawFrameSource,renderUnifiedDraw} from '../src/unified-draw.mjs';
+import {sequenceEncodeThreads} from '../src/sequence-encode.mjs';
 const html='<!doctype html><html><head><style>body{margin:0;background:#101820}#root{position:relative;width:320px;height:180px;overflow:hidden}#box{position:absolute;top:60px;width:40px;height:40px;background:#ff8800}</style></head><body><div id="root" data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div id="box"></div><span style="color:white">VAC draw</span></div><script>const tl=gsap.timeline({paused:true});tl.to("#box",{x:200,duration:1,ease:"none"},0);window.__timelines={root:tl};</script></body></html>';
 const react='import React from "react";import {AbsoluteFill,useCurrentFrame} from "remotion";export default function Scene(){const frame=useCurrentFrame();return <AbsoluteFill style={{background:"#101820"}}><div style={{position:"absolute",top:60,left:frame*6,width:40,height:40,background:"#ff8800"}}/><span style={{color:"white"}}>VAC draw</span></AbsoluteFill>}';
 export const composition=(engine='hyperframes')=>{const source=engine==='hyperframes'?html:react;return {id:'drawing',name:'Draw test',engine,source,width:320,height:180,fps:{num:30,den:1},duration_frames:30,revision:1,content_version:createHash('sha256').update(source).digest('hex')};};
@@ -263,11 +265,131 @@ test('unified frame host seeks native HyperFrames, React and imported images tog
  }finally{await host.close();}
 });
 
+test('drawing signatures follow local source frames, activation and interpolated position and opacity',()=>{
+ const document={canvas:{fps:{num:24,den:1}},sources:[{id:'s',canvas:{fps:{num:12,den:1}}}],
+  nodes:[{kind:'source',id:'layer',source_id:'s',from:1,duration:6}]};
+ const sig=frame=>drawFrameVisualSignature(document,frame);
+ assert.equal(sig(0),sig(7));
+ assert.notEqual(sig(0),sig(1));
+ assert.equal(sig(1),sig(2));
+ assert.notEqual(sig(2),sig(3));
+ const key=frame=>({frame,x:1,y:2,opacity:1});
+ const keys=document.nodes[0].keyframes=[key(0),key(2),key(4)];
+ assert.equal(sig(1),sig(2),'flat keyframes');
+ for(const property of ['x','y','opacity']){
+  keys[2]={...key(4),[property]:0};
+  assert.notEqual(sig(3),sig(4),property+' changes inside a single source frame');
+ }
+});
+
+test('drawing PNG cache verifies bytes, avoids browser startup and invalidates changed render inputs',async()=>{
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'png-cache-'));
+ const document={canvas:{fps:{num:24,den:1}},duration_frames:6,sources:[{id:'s',canvas:{fps:{num:12,den:1}}}],
+  nodes:[{kind:'source',id:'layer',source_id:'s',from:0,duration:6}]};
+ const seeks=[];let opens=0;
+ const openHost=async()=>{opens++;return {seek:async({frame})=>{seeks.push(frame);return {png:Buffer.from('png'+frame)};},close:async()=>{}};};
+ const prepare=(options={})=>prepareDrawFrameSource({document,output_dir,...options},{openHost});
+ const path=frame=>join(output_dir,String(frame).padStart(6,'0')+'.png');
+ assert.equal(await prepare(),join(output_dir,'%06d.png'));
+ assert.deepEqual(seeks.splice(0),[0,2,4]);
+ assert.deepEqual(await readFile(path(1)),await readFile(path(0)));
+ const cache=JSON.parse(await readFile(join(output_dir,'.draw-cache.json')));
+ assert.equal(Object.keys(cache.frames).length,6);
+ assert.deepEqual(cache.frames['000000.png'],{size:4,sha256:createHash('sha256').update('png0').digest('hex')});
+ await prepare();
+ assert.equal(opens,1);assert.deepEqual(seeks,[]);
+ await writeFile(path(2),'bad2');
+ await writeFile(path(5),'shorter or longer');
+ await prepare();
+ assert.deepEqual(seeks.splice(0),[2],'repair frame 5 from the verified previous PNG');
+ assert.equal(await readFile(path(2),'utf8'),'png2');
+ assert.equal(await readFile(path(5),'utf8'),'png4');
+ await prepare({scale:.5});assert.deepEqual(seeks.splice(0),[0,2,4]);
+ document.seed=1;
+ await prepare({scale:.5,from_frame:2,to_frame:4});assert.deepEqual(seeks.splice(0),[2]);
+ assert.deepEqual((await readdir(output_dir)).filter(name=>/^\d{6}\.png$/.test(name)).sort(),['000002.png','000003.png'],
+  'stale frames from previous spec_hash must be removed before writing a subrange');
+ await prepare({scale:.5});assert.deepEqual(seeks.splice(0),[0,4]);
+ await prepare({scale:.5,frame_step:2});assert.deepEqual(seeks.splice(0),[0,2,4]);
+ await assert.rejects(prepare({from_frame:4,to_frame:4}),/Invalid drawing frame range/);
+ await assert.rejects(prepare({from_frame:6,to_frame:8}),/Invalid drawing frame range/);
+ const file=join(output_dir,'image.png');await writeFile(file,'original');
+ const asset={resource_id:'picture',path:file,sha256:createHash('sha256').update('original').digest('hex')};
+ await prepare({assets:[asset]});seeks.length=0;
+ await prepare({assets:[{...asset,binding_sha256:'b'.repeat(64)}]});
+ assert.deepEqual(seeks,[0,2,4]);
+ await writeFile(file,'modified');
+ await assert.rejects(prepare({assets:[{...asset,binding_sha256:'b'.repeat(64)}]}),/Image binding changed/);
+});
+
+test('drawing write failures drain queued writes before closing and never publish a partial cache',async()=>{
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'png-error-'));
+ await mkdir(join(output_dir,'000001.png'));
+ let closed=false;
+ const openHost=async()=>({seek:async()=>({png:Buffer.from('pixels')}),close:async()=>{
+  closed=true;assert.equal((await readdir(output_dir)).some(name=>name.endsWith('.partial')),false);
+ }});
+ await assert.rejects(prepareDrawFrameSource({output_dir,document:{nodes:[],duration_frames:10}},{openHost}),
+  error=>['EPERM','EACCES','EISDIR','ENOTEMPTY','EEXIST'].includes(error.code));
+ assert.equal(closed,true);
+ assert.equal(existsSync(join(output_dir,'.draw-cache.json')),false);
+});
+
+test('unified encoder prefers container frames then packets then decoding and rejects wrong counts',async()=>{
+ const output_dir=join(process.env.VAC_TEST_OUTPUT,'draw','counts');
+ const document={schema_version:1,canvas:{width:320,height:180,fps:{num:24,den:1}},duration_frames:6,nodes:[],sources:[]};
+ const input={composition:{document},output_dir,threads:5};
+ for(const [frames,packets,expected] of [[6,null,[]],[null,'6',['-count_packets']],[null,'N/A',['-count_packets','-count_frames']],[5,null,[]],[null,'5',['-count_packets']]]){
+  const calls=[],seeks=[];
+  const openHost=async()=>({seek:async({frame})=>{seeks.push(frame);return {png:Buffer.from('flat')};},close:async()=>{}});
+  const probe=async()=>({video:{width:320,height:180,frames}});
+  const run=async(cmd,args)=>{
+   if(cmd==='ffmpeg'){
+    assert.equal(args[args.indexOf('-threads')+1],String(sequenceEncodeThreads(input.threads)));
+    return writeFile(args.at(-1),'encoded');
+   }
+   assert.equal(cmd,'ffprobe');calls.push(args[2]);
+   return JSON.stringify({streams:[{nb_read_packets:packets,nb_read_frames:'6'}]});
+  };
+  const result=renderUnifiedDraw({...input,format:frames?'mp4':'webm-alpha'},{openHost,run,probe});
+  if(frames===5||packets==='5')await assert.rejects(result,/Unified output frame validation failed/);
+  else assert.equal((await result).sha256,createHash('sha256').update('encoded').digest('hex'));
+  assert.deepEqual(calls,expected);assert.deepEqual(seeks,[0]);
+ }
+});
+
 test('unified renderer shares preview pixels and exports actual alpha, while pure source scenes keep their native appearance',{timeout:180000},async()=>{
- const {openUnifiedDraw,renderUnifiedDraw}=await import('../src/unified-draw.mjs');
+ const {openUnifiedDraw}=await import('../src/unified-draw.mjs');
  const base=join(process.env.VAC_TEST_OUTPUT,'draw','unified-export');await mkdir(base,{recursive:true});
  const document={schema_version:1,canvas:{width:320,height:180,fps:{num:30,den:1}},duration_frames:6,preset:'auto',sources:[{id:'box',engine:'remotion',source:'import React from "react";import {useCurrentFrame} from "remotion";export default function Scene(){return <div style={{position:"absolute",left:20+useCurrentFrame()*10,top:40,width:50,height:50,background:"rgba(0,80,255,.5)"}}/>;}'}],nodes:[{id:'box',kind:'source',source_id:'box',from:0,duration:6}]};
  const c={id:'export',name:'Export',engine:'unified',document,revision:1,content_version:createHash('sha256').update(JSON.stringify(document)).digest('hex')};
+ const commands=[],reference=join(base,'single-thread.mp4');
+ const mp4=await renderUnifiedDraw({composition:c,output_dir:base},{run:async(cmd,args,opts)=>{
+  commands.push(cmd);
+  if(cmd==='ffmpeg'){
+   const threads=args.indexOf('-threads')+1;
+   assert.equal(args[threads],String(sequenceEncodeThreads()));
+   // Encode the exact same staged PNGs with the previous thread setting.
+   const baseline=[...args];baseline[threads]='1';baseline[baseline.length-1]=reference;
+   await runTool(cmd,baseline,opts);
+  }
+  return runTool(cmd,args,opts);
+ }});
+ assert.deepEqual(commands,['ffmpeg'],'MP4 probe already reports nb_frames');
+ const movie=join(base,'program.mp4');
+ assert.equal(mp4.sha256,createHash('sha256').update(await readFile(movie)).digest('hex'));
+ const decode=path=>execFileSync('ffmpeg',['-v','error','-i',path,'-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{windowsHide:true,maxBuffer:320*180*3*7});
+ const rgb=decode(movie),baseline=decode(reference);
+ assert.equal(rgb.length,320*180*3*6);
+ assert.equal(baseline.length,rgb.length);
+ for(let frame=0;frame<6;frame++){
+  const size=320*180*3;
+  let difference=0;
+  for(let i=frame*size;i<(frame+1)*size;i++)difference+=Math.abs(rgb[i]-baseline[i]);
+  assert(difference/size<1,'decoded MP4 frame diverged from single-thread reference: '+frame);
+  const blue=x=>rgb[((frame*180+50)*320+x)*3+2];
+  assert(blue(30+frame*10)>200&&blue(10+frame*10)<20,'moving box in MP4 frame '+frame);
+ }
  const report=await renderUnifiedDraw({composition:c,output_dir:base,format:'webm-alpha'});assert.equal(report.frames,6);assert.equal(report.alpha,'straight');
  const decoded=execFileSync('ffmpeg',['-v','error','-c:v','libvpx-vp9','-i',join(base,'program.webm'),'-frames:v','1','-f','rawvideo','-pix_fmt','rgba','pipe:1'],{windowsHide:true,maxBuffer:320*180*4+1024});
  assert.equal(decoded[(170*320+5)*4+3],0);assert(Math.abs(decoded[(50*320+30)*4+3]-128)<=2);

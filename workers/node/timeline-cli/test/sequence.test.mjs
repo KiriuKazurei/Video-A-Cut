@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
-import { sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform } from '../src/sequence.mjs';
+import { drawSourceFrameRange, sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform } from '../src/sequence.mjs';
 import { probeMedia, runTool } from '../src/media.mjs';
 import { inspectBasicQuality, sequenceExpectations } from '../src/basic-quality.mjs';
 
@@ -54,6 +55,114 @@ async function pixelStat(path,at,x=150,y=80) {
  const text=await runTool('ffmpeg',['-v','error','-ss',String(at),'-i',path,'-frames:v','1','-vf',`crop=16:16:${x}:${y},signalstats,metadata=print:file=-`,'-f','null','-']);
  return Object.fromEntries(['YAVG','UAVG','VAVG'].map(key=>[key,Number(text.match(new RegExp(key+'=([\\d.]+)'))?.[1])]));
 }
+
+test('draw ranges use visible clips, local transition handles and aligned absolute frame numbers',()=>{
+ const s=seq(),r={id:'r',draw_document:{canvas:{fps:s.fps},duration_frames:120}};
+ const first={...clip('first'),duration:10,source_in:{value:2,scale:1},speed:2};
+ const next={...clip('next'),resource_id:'blue',at:10,effects:{...effects(),transition:2}};
+ s.tracks=[{id:'a',kind:'code',visual_group:'g',clips:[first]},
+  {id:'b',kind:'video',visual_group:'g',clips:[next]},
+  {id:'hidden',kind:'code',hidden:true,clips:[clip('hidden')]},
+  {id:'other',kind:'video',clips:[{...clip('other'),resource_id:'blue',effects:{...effects(),transition:22}}]}];
+ assert.deepEqual(drawSourceFrameRange(s,r),{from:60,to:86});
+ assert.deepEqual(drawSourceFrameRange(s,r,{start:11,end:20},4),{from:80,to:89});
+ assert.equal(drawSourceFrameRange(s,r,{start:12,end:20}),null);
+ // High-FPS preview step must still produce a stepped frame at or beyond maxEnd.
+ const s60={...seq(),fps:{num:60,den:1}},r60={id:'r',draw_document:{canvas:{fps:{num:60,den:1}},duration_frames:200}};
+ s60.tracks=[{id:'a',kind:'code',clips:[{...clip('c'),at:0,duration:10,source_in:{value:80,scale:60},speed:1}]}];
+ const step8=drawSourceFrameRange(s60,r60,{start:1,end:6},8);
+ assert.deepEqual(step8,{from:80,to:95});
+ const emitted=[];for(let f=step8.from;f<step8.to;f+=8)emitted.push(f);
+ assert(emitted.at(-1)>=86,'stepped preview must cover maxEnd (86)');
+ s.tracks.push({id:'second',kind:'video',clips:[{...clip('second'),at:30,duration:3}]});
+ assert.deepEqual(drawSourceFrameRange(s,r),{from:0,to:86});
+ first.source_in={value:5,scale:1};
+ assert.deepEqual(drawSourceFrameRange(s,r,{start:0,end:2}),{from:119,to:120});
+ assert.deepEqual(drawSourceFrameRange(s,r,{start:0,end:2},4),{from:116,to:120});
+});
+
+test('trimmed drawing export keeps source time and dissolve pixels identical to the still graph',{timeout:120000},async()=>{
+ const {prepareDrawFrameSource,renderDrawSourceFrame}=await import('../src/unified-draw.mjs');
+ const {root,resources}=await realFixture(),sequence=seq(),output_dir=join(root,'trimmed-source');
+ const canvas={width:320,height:180,fps:sequence.fps};
+ const document={schema_version:1,canvas,duration_frames:120,
+  sources:[{id:'clock',engine:'remotion',canvas:{...canvas,fps:{num:15,den:1}},duration_frames:60,
+   source:'import React from "react";import {useCurrentFrame} from "remotion";export default function Clock(){const f=useCurrentFrame();return <div style={{width:320,height:180,background:f===36?"lime":f===40?"yellow":"red"}}/>;}'}],
+  nodes:[{id:'clock',kind:'source',source_id:'clock',from:0,duration:120}]};
+ const draw={id:'draw',kind:'video',sha256:'clock',metadata:{duration:4,streams:[{index:0,codec_type:'video'}]},draw_document:document};
+ const first={...clip('first'),resource_id:'draw',duration:10,speed:2,source_in:{value:60,scale:30},source_out:{value:80,scale:30}};
+ const next={...clip('next'),resource_id:'blue',at:10,effects:{...effects(),transition:2}};
+ sequence.tracks=[{id:'a',kind:'code',visual_group:'g',clips:[first]},{id:'b',kind:'video',visual_group:'g',clips:[next]}];
+ const input={sequence,resources:[...resources,draw],output_dir,content_version:'trim'};
+ const ranges=[];
+ await renderSequence(input,{run:(cmd,args,options)=>{
+  if(args.includes('-filter_complex')){
+   const offset=args.indexOf('-itsoffset');
+   assert.deepEqual(args.slice(offset,offset+6),['-itsoffset','2','-framerate','30','-start_number','60']);
+  }
+  return runTool(cmd,args,options);
+ },prepareDrawFrames:options=>{
+  ranges.push([options.from_frame,options.to_frame,options.frame_step]);
+  return prepareDrawFrameSource(options);
+ }});
+ assert.deepEqual(ranges,[[60,86,1]]);
+ for(const [frame,expected] of [[6,72],[10,80]]){
+  const still=join(output_dir,'still-'+frame),requested=[];
+  await renderSequenceFrame({...input,output_dir:still,frame},{drawFrame:options=>{
+   requested.push(options.frame);return renderDrawSourceFrame(options);
+  }});
+  assert.deepEqual(requested,[expected]);
+  const a=await pixelStat(join(output_dir,'program.mp4'),frame/30),b=await pixelStat(join(still,'frame.png'),0);
+  assert(b.YAVG>130,'source clock must reach the expected green or yellow frame');
+  for(const key of ['YAVG','UAVG','VAVG'])assert(Math.abs(a[key]-b[key])<8,`frame ${frame}: ${key} ${a[key]} vs ${b[key]}`);
+ }
+});
+
+test('hidden unmuted code retains real bound audio without preparing any video frames',async()=>{
+ const {root,resources}=await realFixture(),sequence=seq();
+ const document={canvas:{fps:sequence.fps},duration_frames:24,audio_bindings:[{resource_id:'r',at_frame:0,duration_frames:24,stream_index:2}]};
+ sequence.tracks=[{id:'hidden',kind:'code',hidden:true,muted:false,clips:[{...clip('hidden'),resource_id:'draw'}]}];
+ for(const preview of [false,true]){
+  const output_dir=join(root,'hidden-audio-'+preview);
+  await renderSequence({sequence,preview,output_dir,resources:[...resources,{id:'draw',draw_document:document}],
+   window:preview?{start:3,end:21}:undefined},{prepareDrawFrames:()=>assert.fail('hidden drawing should not render')});
+  assert(await audioStat(join(output_dir,'program.mp4'),'lavfi.astats.Overall.RMS_level',.1,.3)>-40);
+ }
+});
+
+test('sequence source hashing deduplicates settled paths, rechecks recent files and detects mid-encode changes',async()=>{
+ const output_dir=join(process.env.VAC_TEST_OUTPUT,'source-hashes');await mkdir(output_dir,{recursive:true});
+ const path=join(output_dir,'source.mp4');await writeFile(path,'original');
+ const r={id:'r',name:'original',path,kind:'video',sha256:await sequenceFileHash(path),metadata:{duration:2,streams:[{index:0,codec_type:'video'}]}};
+ const sequence=seq(),resources=[r,{...r,id:'alias',name:'alias'}];
+ sequence.tracks=[{id:'video',kind:'video',clips:[clip('a'),{...clip('b'),at:24,resource_id:'alias'}]}];
+ let hashes=0,mutate=false;
+ const hashFile=async file=>{assert.equal(file,path);hashes++;return sequenceFileHash(file);};
+ const run=async(_cmd,args)=>{
+  if(args.at(-1).endsWith('rendering.mp4')){
+   if(mutate)await writeFile(path,'tampered');
+   await writeFile(args.at(-1),'encoded');
+  }
+  return '';
+ };
+ const probe=async()=>({video:{width:320,height:180},audio:{},duration:1.6});
+ const render=()=>renderSequence({sequence,resources,output_dir},{run,probe,hashFile});
+ const info=await stat(path);
+ await delay(Math.max(0,Math.ceil(Math.max(info.mtimeMs,info.ctimeMs)+120-Date.now())));
+ await render();assert.equal(hashes,1,'one read across aliases and both checks');
+ await render();assert.equal(hashes,1,'persistent worker cache');
+ resources[1].sha256='stale';
+ await assert.rejects(render(),/源素材发生变化：alias/);
+ resources[1].sha256=r.sha256;
+ await render();assert.equal(hashes,2);
+ mutate=true;
+ await assert.rejects(render(),/渲染期间源素材发生变化：original/);
+ assert.equal(hashes,3);
+ await assert.rejects(render(),/源素材发生变化：original/);
+ mutate=false;await writeFile(path,'original');
+ const future=new Date(Date.now()+60000);await utimes(path,future,future);
+ hashes=0;await render();assert.equal(hashes,2,'unsettled timestamps require both hashes');
+});
 
 test('all code engines share still/movie transforms and declared source audio',{timeout:180000},async()=>{
  const fixture=await realFixture();

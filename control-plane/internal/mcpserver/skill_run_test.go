@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -279,8 +280,8 @@ func testSkillMCPSDKMediaEditingLifecycle(t *testing.T, local bool) {
 	var extracted struct {
 		Frames []skill.Frame `json:"frames"`
 	}
-	if err := json.Unmarshal(framesRaw, &extracted); err != nil || len(extracted.Frames) == 0 {
-		t.Fatalf("no extracted frames: %s (%v)", framesRaw, err)
+	if err := json.Unmarshal(framesRaw, &extracted); err != nil || len(extracted.Frames) < 2 {
+		t.Fatalf("expected at least two extracted frames: %s (%v)", framesRaw, err)
 	}
 	firstFrameID := extracted.Frames[0].ID
 	frame, result := tool("artifacts.get", map[string]any{"id": firstFrameID})
@@ -308,6 +309,77 @@ func testSkillMCPSDKMediaEditingLifecycle(t *testing.T, local bool) {
 		t.Fatalf("invalid native frame: images=%d bytes=%d", images, len(decoded))
 	}
 	t.Logf("MCP frame delivery: %d decoded bytes, %d native image content blocks", len(decoded), images)
+
+	// Request the frames in reverse order to distinguish request order from storage order.
+	wantFrames := []skill.Frame{extracted.Frames[1], extracted.Frames[0]}
+	batch, response := tool("artifacts.get", map[string]any{"ids": []string{wantFrames[0].ID, wantFrames[1].ID}})
+	if len(response.Content) != len(wantFrames)+1 {
+		t.Fatalf("unexpected batch content count: %d", len(response.Content))
+	}
+	text, ok := response.Content[0].(*mcp.TextContent)
+	if !ok || strings.Contains(text.Text, `"base64"`) || bytes.Contains(batch, []byte(`"base64"`)) {
+		t.Fatal("expected metadata-only text and structured content")
+	}
+	var meta struct {
+		Counts map[string]int `json:"run_counts"`
+		Result struct {
+			Items []struct {
+				Artifact skill.Artifact `json:"artifact"`
+				MIME     string         `json:"mime_type"`
+			} `json:"items"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(text.Text), &meta); err != nil || len(meta.Result.Items) != len(wantFrames) {
+		t.Fatalf("invalid batch metadata: %v", err)
+	}
+	if meta.Counts["frames"] != len(extracted.Frames) || meta.Counts["frame_artifacts_omitted"] != len(extracted.Frames) || meta.Counts["artifacts"] < len(extracted.Frames) {
+		t.Fatalf("unexpected run_counts: %+v", meta.Counts)
+	}
+	for i, want := range wantFrames {
+		item := meta.Result.Items[i]
+		img, ok := response.Content[i+1].(*mcp.ImageContent)
+		if !ok || item.Artifact.ID != want.ID || item.MIME != "image/jpeg" || img.MIMEType != item.MIME || http.DetectContentType(img.Data) != item.MIME {
+			t.Fatalf("unexpected image block %d: %+v", i, item)
+		}
+		if int64(len(img.Data)) != item.Artifact.Size || fmt.Sprintf("%x", sha256.Sum256(img.Data)) != want.SHA {
+			t.Fatalf("batch frame %d bytes do not match extraction", i)
+		}
+	}
+	// Invalid batch (duplicate ID) must return an MCP tool error without leaking base64 or spending a step.
+	step++
+	beforeSteps := run.Steps
+	badBatchResp, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "skill_runs.tool",
+		Arguments: map[string]any{
+			"run_id": run.ID,
+			"request": map[string]any{
+				"name":             "artifacts.get",
+				"arguments":        map[string]any{"ids": []string{wantFrames[0].ID, wantFrames[0].ID}},
+				"expected_version": run.Version,
+				"idempotency_key":  fmt.Sprintf("sdk-%d", step),
+			},
+		},
+	})
+	if err != nil || badBatchResp == nil || !badBatchResp.IsError {
+		t.Fatalf("expected MCP error for invalid batch artifacts.get, got resp=%+v err=%v", badBatchResp, err)
+	}
+	for _, c := range badBatchResp.Content {
+		if _, isImg := c.(*mcp.ImageContent); isImg {
+			t.Fatal("invalid batch artifacts.get unexpectedly returned image content")
+		}
+		if txt, ok := c.(*mcp.TextContent); ok && strings.Contains(txt.Text, `"base64"`) {
+			t.Fatal("invalid batch artifacts.get leaked base64 in error text")
+		}
+	}
+	var afterBadBatch struct {
+		Run skill.Run `json:"run"`
+	}
+	call("skill_runs.get", map[string]any{"run_id": run.ID}, &afterBadBatch)
+	if afterBadBatch.Run.State != "queued" || afterBadBatch.Run.Reason != "invalid_tool_arguments" || afterBadBatch.Run.Steps != beforeSteps {
+		t.Fatalf("unexpected run state after invalid batch artifacts.get: state=%s reason=%s steps=%d want=%d",
+			afterBadBatch.Run.State, afterBadBatch.Run.Reason, afterBadBatch.Run.Steps, beforeSteps)
+	}
+	run = afterBadBatch.Run
 	tool("summaries.submit", map[string]any{
 		"model": "deterministic-client-fixture", "narrative": "Shared fixture coverage", "beats": []string{"Opening"},
 		"timeline": []any{map[string]any{"media_id": view.Media[0].ID, "start": 0, "end": .5, "description": "Fixture evidence", "confidence": "low", "frame_ids": []string{firstFrameID}}},

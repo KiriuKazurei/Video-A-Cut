@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -291,6 +290,7 @@ func skillRecoveryHint(reason, toolName string, err error) string {
 		return fmt.Sprintf("%s 执行失败：检查本机依赖（Python/FFmpeg/Node/TTS/服务商配置）或通过 run.steps 查看诊断，修复原因后再 resume，勿原样重复调用。", toolName)
 	}
 }
+
 var errModelOutputTruncated = fmt.Errorf("模型输出达到额度上限，请在服务商设置中调整最大输出 Token: %w", model.ErrInvalidState)
 var errModelRequestTimeout = fmt.Errorf("模型请求超时，请检查连接或调整任务时限: %w", model.ErrInvalidState)
 
@@ -607,39 +607,136 @@ func (s *Service) dispatchSkillTool(ctx context.Context, r *skill.Run, snap harn
 		return s.transcribeSkillMedia(ctx, r, snap, args)
 	case "artifacts.get":
 		var a struct {
-			ID string `json:"id"`
+			ID  json.RawMessage `json:"id"`
+			IDs json.RawMessage `json:"ids"`
 		}
 		if err := decodeSkillArgs(args, &a); err != nil {
 			return nil, err
 		}
-		path, art, err := s.skillArtifactPath(ctx, *r, a.ID)
-		if err != nil {
-			return nil, err
-		}
-		if art.Kind != "frame" && art.Kind != "transcript" {
+		hasID := len(a.ID) > 0
+		hasIDs := len(a.IDs) > 0
+		if hasID == hasIDs {
 			return nil, model.ErrArgument
 		}
-		limit := int64(256 << 10)
-		if art.Kind == "frame" {
-			limit = 16 << 20
-		} // Full RGBA PNGs are larger than text transcripts.
-		if art.Size > limit {
-			return nil, model.ErrArgument
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if art.Kind == "frame" {
-			frames := slices.Clone(r.Frames)
-			for i := range frames {
-				if frames[i].ID == art.ID {
-					frames[i].Inspected = true
-				}
+		batch := hasIDs
+		var reqIDs []string
+		if batch {
+			if bytes.Equal(bytes.TrimSpace(a.IDs), []byte("null")) {
+				return nil, model.ErrArgument
 			}
-			r.Frames = frames
+			if err := json.Unmarshal(a.IDs, &reqIDs); err != nil {
+				return nil, model.ErrArgument
+			}
+			if len(reqIDs) == 0 || len(reqIDs) > 8 {
+				return nil, model.ErrArgument
+			}
+		} else {
+			if bytes.Equal(bytes.TrimSpace(a.ID), []byte("null")) {
+				return nil, model.ErrArgument
+			}
+			var singleID string
+			if err := json.Unmarshal(a.ID, &singleID); err != nil {
+				return nil, model.ErrArgument
+			}
+			reqIDs = []string{singleID}
 		}
-		return respond(map[string]any{"artifact": art, "base64": base64.StdEncoding.EncodeToString(raw)})
+		seen := make(map[string]bool, len(reqIDs))
+		for _, id := range reqIDs {
+			if strings.TrimSpace(id) == "" || seen[id] {
+				return nil, model.ErrArgument
+			}
+			seen[id] = true
+		}
+
+		// Pre-validate every requested artifact in memory before touching disk.
+		byID := make(map[string]skill.Artifact, len(r.Artifacts))
+		for _, art := range r.Artifacts {
+			byID[art.ID] = art
+		}
+		planned := make([]skill.Artifact, 0, len(reqIDs))
+		var plannedBytes int64
+		for _, id := range reqIDs {
+			art, ok := byID[id]
+			if !ok {
+				return nil, model.ErrNotFound
+			}
+			if !filepath.IsLocal(id) || filepath.Base(id) != id {
+				return nil, model.ErrArgument
+			}
+			if art.PlanVersion > 0 && (r.Plan == nil || r.Plan.Version != art.PlanVersion || r.Plan.FinalizedBy == "") {
+				return nil, model.ErrConflict
+			}
+			limit := int64(16 << 20)
+			if !batch && art.Kind == "transcript" {
+				limit = 256 << 10
+			} else if art.Kind != "frame" {
+				return nil, model.ErrArgument
+			}
+			if art.Size < 0 || art.Size > limit-plannedBytes {
+				return nil, model.ErrArgument
+			}
+			plannedBytes += art.Size
+			planned = append(planned, art)
+		}
+
+		dir, err := s.skillRunDir(*r)
+		if err != nil {
+			if errors.Is(err, model.ErrArgument) || errors.Is(err, model.ErrConflict) || errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
+		}
+
+		// encoding/json encodes []byte as base64 without an intermediate string per frame.
+		type artifactItem struct {
+			Artifact skill.Artifact `json:"artifact"`
+			Data     []byte         `json:"base64"`
+		}
+		items := make([]artifactItem, 0, len(planned))
+		for _, art := range planned {
+			rel, err := filepath.Rel(s.deliveryRoot, filepath.Join(dir, "files", art.ID))
+			if err != nil {
+				return nil, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
+			}
+			path, info, err := s.deliveryPath(rel, false)
+			if err != nil {
+				if errors.Is(err, model.ErrArgument) || errors.Is(err, model.ErrConflict) || errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
+					return nil, err
+				}
+				return nil, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
+			}
+			if info.Size() != art.Size {
+				return nil, model.ErrConflict
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
+			}
+			if int64(len(raw)) != art.Size {
+				return nil, model.ErrConflict
+			}
+			sum := sha256.Sum256(raw)
+			if hex.EncodeToString(sum[:]) != art.SHA {
+				return nil, model.ErrConflict
+			}
+			items = append(items, artifactItem{Artifact: art, Data: raw})
+			if art.Kind == "transcript" {
+				return respond(items[0])
+			}
+		}
+
+		// Only publish inspection evidence once the entire request has succeeded.
+		frames := slices.Clone(r.Frames)
+		for i := range frames {
+			if seen[frames[i].ID] {
+				frames[i].Inspected = true
+			}
+		}
+		r.Frames = frames
+		if !batch {
+			return respond(items[0])
+		}
+		return respond(map[string]any{"items": items})
 	case "run.finish":
 		if len(r.CodeTargets) > 0 {
 			if !r.StructuredEdit {
@@ -905,13 +1002,13 @@ func (s *Service) skillArtifactPath(ctx context.Context, r skill.Run, id string)
 		}
 		f, err := os.Open(path)
 		if err != nil {
-			return "", a, err
+			return "", a, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
 		}
 		h := sha256.New()
 		_, err = io.Copy(h, f)
 		f.Close()
 		if err != nil {
-			return "", a, err
+			return "", a, fmt.Errorf("artifact read failed: %w", model.ErrInvalidState)
 		}
 		if hex.EncodeToString(h.Sum(nil)) != a.SHA {
 			return "", a, model.ErrConflict

@@ -248,28 +248,53 @@ func registerSkillTools(server *mcp.Server, svc *service.Service) {
 		compactRun, runCounts := compactRunForToolResponse(r)
 		out := map[string]any{"run": compactRun, "run_counts": runCounts, "result": result}
 		if a.Request.Name == "artifacts.get" {
-			var payload struct {
+			type artifactItem struct {
 				Artifact skill.Artifact `json:"artifact"`
 				Base64   string         `json:"base64"`
+			}
+			var payload struct {
+				artifactItem
+				Items []artifactItem `json:"items"`
 			}
 			if json.Unmarshal(result, &payload) != nil {
 				return nil, nil, model.ErrInvalidState
 			}
-			if payload.Artifact.Kind == "frame" {
-				data, err := base64.StdEncoding.DecodeString(payload.Base64)
+			single := payload.Artifact.ID != ""
+			if single {
+				if payload.Artifact.Kind != "frame" {
+					return nil, out, nil // Transcript JSON stays base64 encoded.
+				}
+				payload.Items = []artifactItem{payload.artifactItem}
+			}
+			if len(payload.Items) == 0 {
+				return nil, nil, model.ErrInvalidState
+			}
+			// Reserve the first block for metadata. Image bytes only travel in native blocks.
+			content := make([]mcp.Content, 1, 1+len(payload.Items))
+			metaItems := make([]map[string]any, 0, len(payload.Items))
+			for _, item := range payload.Items {
+				if item.Artifact.ID == "" || item.Artifact.Kind != "frame" {
+					return nil, nil, model.ErrInvalidState
+				}
+				data, err := base64.StdEncoding.DecodeString(item.Base64)
 				mime := http.DetectContentType(data)
 				if err != nil || (mime != "image/jpeg" && mime != "image/png") {
 					return nil, nil, model.ErrInvalidState
 				}
-				// Do not flood the model's text context with the encoded image. The
-				// service/HTTP result stays compatible; MCP carries image bytes natively.
-				out["result"] = map[string]any{"artifact": payload.Artifact, "mime_type": mime}
-				text, err := json.Marshal(out)
-				if err != nil {
-					return nil, nil, err
-				}
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(text)}, &mcp.ImageContent{Data: data, MIMEType: mime}}}, out, nil
+				metaItems = append(metaItems, map[string]any{"artifact": item.Artifact, "mime_type": mime})
+				content = append(content, &mcp.ImageContent{Data: data, MIMEType: mime})
 			}
+			if single {
+				out["result"] = metaItems[0]
+			} else {
+				out["result"] = map[string]any{"items": metaItems}
+			}
+			text, err := json.Marshal(out)
+			if err != nil {
+				return nil, nil, err
+			}
+			content[0] = &mcp.TextContent{Text: string(text)}
+			return &mcp.CallToolResult{Content: content}, out, nil
 		}
 		return nil, out, nil
 	})

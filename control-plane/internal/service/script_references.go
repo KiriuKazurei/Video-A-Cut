@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -209,6 +210,17 @@ func generatedMediaIDSet(snap harnessSnapshot) map[string]bool {
 	return ids
 }
 
+// Worker diagnostics and filesystem errors can contain local paths. Keep the
+// error category for run recovery without forwarding those details to Agents.
+func sequenceDeliveryError(err error) error {
+	for _, kind := range []error{model.ErrArgument, model.ErrConflict, model.ErrForbidden, model.ErrNotFound, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, kind) {
+			return kind
+		}
+	}
+	return fmt.Errorf("sequence delivery failed: %w", model.ErrInvalidState)
+}
+
 func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap harnessSnapshot, args json.RawMessage) (map[string]any, error) {
 	var req struct {
 		Revision       uint64                 `json:"sequence_revision"`
@@ -231,7 +243,7 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 	}
 	view, err := s.Timeline(ctx, run.ProjectID, run.SequenceID)
 	if err != nil {
-		return nil, err
+		return nil, sequenceDeliveryError(err)
 	}
 	if req.Revision != view.Sequence.Revision || req.ContentVersion != view.ContentVersion || run.SequenceContentVersion != view.ContentVersion {
 		return nil, model.ErrConflict
@@ -253,12 +265,11 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 	}
 
 	var (
-		artifact        skill.Artifact
-		basicQuality    json.RawMessage
-		subtitleSidecar string
-		subtitleArt     *skill.Artifact
-		presetID        string
-		budgetWarning   string
+		artifact      skill.Artifact
+		basicQuality  json.RawMessage
+		subtitleArt   *skill.Artifact
+		presetID      string
+		budgetWarning string
 	)
 	if !spec.Native {
 		minSec := estimateExportMinimumSeconds(durationSec, spec, view.Sequence)
@@ -281,11 +292,11 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 		}
 		report, path, err := s.renderSequenceExport(ctx, run.ProjectID, run.SequenceID, view, spec)
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 		artifact, err = s.registerSkillArtifact(run, path, "sequence-"+spec.ID+".mp4", "mp4", 0)
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 		if artifact.SHA != report.SHA256 {
 			return nil, model.ErrConflict
@@ -294,26 +305,25 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 		run.Artifacts[len(run.Artifacts)-1].BasicQuality = report.BasicQuality
 		basicQuality = report.BasicQuality
 		presetID = spec.ID
-		subtitleSidecar = report.SubtitleSidecar
 		if report.SubtitleSidecar != "" {
 			sub, err := s.registerSkillArtifact(run, report.SubtitleSidecar, "sequence-"+spec.ID+".srt", "srt", 0)
 			if err != nil {
-				return nil, err
+				return nil, sequenceDeliveryError(err)
 			}
 			subtitleArt = &sub
 		}
 	} else {
 		report, err := s.CreateSequencePreview(ctx, run.ProjectID, run.SequenceID, SequencePreviewRequest{Session: view.Session, ExpectedRevision: view.Sequence.Revision, ContentVersion: view.ContentVersion})
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 		path, err := s.SequencePreviewPath(ctx, run.ProjectID, run.SequenceID, view.ContentVersion)
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 		artifact, err = s.registerSkillArtifact(run, path, "sequence-program.mp4", "mp4", 0)
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 		if artifact.SHA != report.SHA256 {
 			return nil, model.ErrConflict
@@ -334,7 +344,7 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 	if wantDeliveryCopy {
 		deliveryProj, projectState, err = s.saveDeliveryProjectCopy(ctx, run, view.Sequence.Revision, view.ContentVersion)
 		if err != nil {
-			return nil, err
+			return nil, sequenceDeliveryError(err)
 		}
 	} else if s.WorkspaceEnabled() && s.workspace != nil {
 		s.workspace.mu.Lock()
@@ -365,9 +375,6 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 		"advisory_issues":   advisoryIssues,
 		"human_acceptance":  "not_checked",
 	}
-	if subtitleArt != nil {
-		deliverySummary["subtitle_artifact"] = *subtitleArt
-	}
 	if budgetWarning != "" {
 		deliverySummary["budget_warning"] = budgetWarning
 	}
@@ -388,7 +395,11 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 	}
 	if presetID != "" {
 		out["preset_id"] = presetID
-		out["subtitle_sidecar"] = subtitleSidecar
+	}
+	if subtitleArt != nil {
+		deliverySummary["subtitle_artifact"] = *subtitleArt
+		out["subtitle_artifact"] = *subtitleArt
+		out["subtitle_sidecar"] = subtitleArt.ID
 	}
 	return out, nil
 }

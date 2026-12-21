@@ -104,8 +104,57 @@ class SkillSamplingTests(unittest.TestCase):
         self.assertEqual(payload['sequence'], request['sequence'])
         self.assertEqual(payload['code_sources'], request['code_sources'])
         self.assertIn('current typed contract', prompt)
+        self.assertIn('artifacts.get {id} or {ids:[]}', prompt)
         self.assertIn('run.finish {sequence_revision,content_version}', prompt)
         self.assertEqual(result['tool'], 'timeline.read')
+
+    def test_builtin_agent_extracts_batch_artifact_frames_and_enforces_image_budget(self):
+        vision_provider = {'endpoint': 'vision-fixture'}
+        text_provider = {'endpoint': 'text-fixture'}
+        base_request = {
+            'run': {'goal': 'inspect frames'},
+            'skill': {'content': 'VAC adapter', 'resources': {}},
+            'media': [],
+            'tools': ['artifacts.get'],
+            'provider': text_provider,
+            'vision_provider': vision_provider,
+        }
+        batch_row = {
+            'tool': 'artifacts.get',
+            'result': {
+                'items': [
+                    {'artifact': {'id': 'f1', 'kind': 'frame'}, 'base64': 'AAAA'},
+                    {'artifact': {'id': 'f2', 'kind': 'frame'}, 'base64': 'BBBB'},
+                ],
+            },
+        }
+        with mock.patch('vac_worker.skill_runtime.call_model', return_value={'tool': 'run.finish', 'arguments': {}}) as model:
+            agent({**base_request, 'history': [batch_row]})
+        self.assertEqual(model.call_args.args[0], vision_provider)
+        self.assertEqual(model.call_args.args[2], ['AAAA', 'BBBB'])
+        prompt = model.call_args.args[1]
+        self.assertNotIn('AAAA', prompt)
+        self.assertNotIn('BBBB', prompt)
+        payload = json.loads(prompt.rsplit('\n', 1)[1])
+        self.assertEqual(payload['history'][0]['result'], {
+            'items': [
+                {'artifact': {'id': 'f1', 'kind': 'frame'}, 'image_index': 0},
+                {'artifact': {'id': 'f2', 'kind': 'frame'}, 'image_index': 1},
+            ],
+        })
+
+        over_budget_row = {
+            'tool': 'artifacts.get',
+            'result': {
+                'items': [
+                    {'artifact': {'id': 'f1', 'kind': 'frame'}, 'base64': 'A' * (2 * 1024 * 1024)},
+                    {'artifact': {'id': 'f2', 'kind': 'frame'}, 'base64': 'B' * (2 * 1024 * 1024)},
+                ],
+            },
+        }
+        with self.assertRaises(ToolFailure) as caught:
+            agent({**base_request, 'history': [over_budget_row]})
+        self.assertEqual(caught.exception.code, 'model_image_budget')
 
     def test_media_playlist_cannot_make_hidden_network_requests(self):
         if not shutil.which('ffprobe'):

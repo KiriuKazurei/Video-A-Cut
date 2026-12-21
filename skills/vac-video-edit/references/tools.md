@@ -69,10 +69,10 @@
 | `renders.create` | `{}` | 该确定计划版本的MP4和Premiere包，不能含待处理 edit_request |
 | `renders.inspect` | `{}` | 当前计划检查与首/尾/切点帧ID；质量状态 passed/failed/not_checked，黑屏/静音为提示 |
 | `artifacts.list` | `{}` | 已登记产物ID/名称/类型/大小/SHA/plan_version |
-| `artifacts.get` | `{id}` | 帧返回原生MCP图片，必须实际看图；文字转录返回base64 JSON。帧上限16MiB，转录256KiB；不能当任意文件下载工具 |
+| `artifacts.get` | `{id}` 或 `{ids:[...]}` | 单项可读帧（≤16 MiB，原生 MCP 图片）或转录（≤256 KiB，base64 JSON）。批量仅接受 1–8 个非空且不重复的帧 ID，合计 ≤16 MiB。MCP 按请求顺序返回 `items` 元数据和多张原生图片，全部成功后统一记为已复核读取，失败不标记。必须实际看图，不能用于任意文件下载 |
 | `renders.review` | `{plan_version,frame_ids,verdict,issues}` | 先读取inspect的每张图；原顺序完整frame_ids。verdict passed/needs_changes，passed的issues必须为空；最多20条问题 |
 | `run.steps` | `{}` | 本任务工具结果与失败诊断；不提供人工历史 |
-| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?,review?,save_delivery_copy?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列，默认在工作区模式下附带只读可编辑工程副本（`delivery-project.avp`，不覆盖用户原 AVP 也不改变 `dirty` 状态）并返回结构化 `delivery_summary`（含 `advisory_issues` 确定性剪辑质量诊断）。`review:true` 时必须已用 `sequence.frames` 抽取该 `content_version` 并通过 `artifacts.get` 实际读取（超过 2 秒序列至少读取 2 个不同时间点），否则仍为 queued；省略 `review` 时直接交付。`export` 省略或 `preset_id:program-native` 时复制当前节目预览，可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。局部代码任务以目标写入为准 |
+| `run.finish` | 依路线为 `{}` 或 `{sequence_revision,content_version,export?,review?,save_delivery_copy?}` | 普通计划要求同版成片与检查/review；结构化路线导出并验证指定序列，默认在工作区模式下附带只读可编辑工程副本（`delivery-project.avp`，不覆盖用户原 AVP 也不改变 `dirty` 状态）并返回结构化 `delivery_summary`（含 `advisory_issues` 确定性剪辑质量诊断）。`review:true` 时必须已用 `sequence.frames` 抽取该 `content_version` 并通过 `artifacts.get` 实际读取（超过 2 秒序列至少读取 2 个不同时间点），否则仍为 queued；省略 `review` 时直接交付。`export` 省略或 `preset_id:program-native` 时复制当前节目预览，可选 `mp4-720p-v1`、`1080p-landscape`、`1080x1920-vertical`、`2160p-4k`、`custom`，以及 codec `h264`/`hevc`、`crf` 或 `video_bitrate`、`subtitles` `burn`/`sidecar`、`loudness` `-14`/`-16`、`threads`。生成外挂 SRT 时，`subtitle_sidecar` 仅返回脱敏产物 ID，元数据见 `subtitle_artifact` 和 `delivery_summary.subtitle_artifact`。无 SRT 时省略这些字段。局部代码任务以目标写入为准 |
 
 ## 时间线与绘制
 

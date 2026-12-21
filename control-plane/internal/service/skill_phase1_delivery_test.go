@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -335,16 +336,25 @@ func TestPhase1ReviewRequiresActualArtifactReadAndMultiTimestampCoverage(t *test
 	if err := json.Unmarshal(frameV2Raw, &frameV2Resp); err != nil || len(frameV2Resp.Frames) != 2 {
 		t.Fatalf("expected 2 v2 frames, got %s", frameV2Raw)
 	}
-	for i, f := range frameV2Resp.Frames {
-		getArgs, _ := json.Marshal(map[string]any{"id": f.ID})
-		run, _, err = svc.ExecuteSkillTool(ctx, "agent:phase1", run.ID, skill.ToolRequest{
-			Name:            "artifacts.get",
-			Arguments:       getArgs,
-			ExpectedVersion: run.Version,
-			IdempotencyKey:  "p1-get-v2-" + string(rune('0'+i)),
-		})
-		if err != nil {
-			t.Fatalf("artifacts.get v2[%d] failed: %v", i, err)
+	// Read both timestamps in a single zero-step call, in reverse extraction order.
+	ids := []string{frameV2Resp.Frames[1].ID, frameV2Resp.Frames[0].ID}
+	getArgs, _ := json.Marshal(map[string]any{"ids": ids})
+	beforeSteps := run.Steps
+	run, batchRaw, err := svc.ExecuteSkillTool(ctx, "agent:phase1", run.ID, skill.ToolRequest{
+		Name: "artifacts.get", Arguments: getArgs, ExpectedVersion: run.Version, IdempotencyKey: "p1-get-v2",
+	})
+	var batch struct {
+		Items []struct {
+			Artifact skill.Artifact `json:"artifact"`
+			Data     []byte         `json:"base64"`
+		} `json:"items"`
+	}
+	if err != nil || run.Steps != beforeSteps || json.Unmarshal(batchRaw, &batch) != nil || len(batch.Items) != len(ids) {
+		t.Fatalf("batch read: steps=%d items=%d err=%v", run.Steps, len(batch.Items), err)
+	}
+	for i, item := range batch.Items {
+		if item.Artifact.ID != ids[i] || item.Artifact.Kind != "frame" || len(item.Data) == 0 || int64(len(item.Data)) != item.Artifact.Size {
+			t.Fatalf("unexpected frame %d: %+v", i, item.Artifact)
 		}
 	}
 
@@ -358,7 +368,7 @@ func TestPhase1ReviewRequiresActualArtifactReadAndMultiTimestampCoverage(t *test
 	if err != nil || run.State != "succeeded" || run.RecoveryHint != "" {
 		t.Fatalf("expected reviewed finish to succeed, got state=%s reason=%s hint=%q err=%v", run.State, run.Reason, run.RecoveryHint, err)
 	}
-	if strings.Contains(string(finishRaw), root) || strings.Contains(string(finishRaw), filepath.ToSlash(root)) {
+	if strings.Contains(strings.ReplaceAll(string(finishRaw), `\\`, "/"), filepath.ToSlash(root)) {
 		t.Fatalf("finish response leaked host path %q: %s", root, string(finishRaw))
 	}
 
@@ -489,7 +499,7 @@ func TestPhase1RollbackDoesNotPoisonInspectedFlagAndGuardsDeliveryCopy(t *testin
 	// Register a fake PNG frame artifact on the run, then verify:
 	// 1) saveDeliveryProjectCopy rejects mismatched expectedRevision / contentVersion with ErrConflict;
 	// 2) artifacts.get rejects kind:"project" artifacts with ErrArgument;
-	// 3) if artifacts.get fails post-dispatch checkSkillRun (because source media was deleted), r.Frames[0].Inspected stays false!
+	// 3) the pre-dispatch frame slice stays unchanged for rollback.
 	pngPath := filepath.Join(root, "tiny.png")
 	if err := os.WriteFile(pngPath, []byte("\x89PNG\r\n\x1a\n12345678"), 0o600); err != nil {
 		t.Fatal(err)
@@ -525,12 +535,8 @@ func TestPhase1RollbackDoesNotPoisonInspectedFlagAndGuardsDeliveryCopy(t *testin
 		t.Fatalf("expected ErrArgument when calling artifacts.get on project artifact, got %v", err)
 	}
 
-	// Simulate post-dispatch checkSkillRun failure by tampering with the source WAV during a direct call
-	// (here we delete wavPath right after dispatch won't run, OR better: verify slice isolation directly
-	// by setting up beforeTool clone semantics — remove wavPath so checkSkillRun fails, or use a canceled ctx).
-	// Specifically: call dispatchSkillTool on a cloned slice and verify beforeTool.Frames is unaffected.
+	// Keep a shallow copy to detect writes through the original frame slice.
 	before := run
-	before.Frames = append([]skill.Frame(nil), run.Frames...)
 	getFrameArgs, _ := json.Marshal(map[string]any{"id": frameArt.ID})
 	snap := harnessSnapshot{}
 	if _, err := svc.dispatchSkillTool(ctx, &run, snap, "artifacts.get", getFrameArgs); err != nil {
@@ -541,5 +547,125 @@ func TestPhase1RollbackDoesNotPoisonInspectedFlagAndGuardsDeliveryCopy(t *testin
 	}
 	if before.Frames[0].Inspected {
 		t.Fatalf("shallow-copy regression: dispatchSkillTool mutated before.Frames backing array!")
+	}
+}
+
+func TestArtifactsGetBatchValidationAndAtomicity(t *testing.T) {
+	svc := &Service{}
+	if err := svc.ConfigureDeliveryRoot(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	run := skill.Run{ID: "run-test", ProjectID: "project-test"}
+	source := filepath.Join(t.TempDir(), "source")
+	register := func(kind string, data []byte) string {
+		t.Helper()
+		if err := os.WriteFile(source, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		art, err := svc.registerSkillArtifact(&run, source, "test.bin", kind, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == "frame" {
+			run.Frames = append(run.Frames, skill.Frame{ID: art.ID})
+		}
+		return art.ID
+	}
+	first := register("frame", []byte{1})
+	large := register("frame", make([]byte, 16<<20))
+	halfA := register("frame", make([]byte, 8<<20))
+	halfB := register("frame", make([]byte, 8<<20))
+	eightFrames := []string{first}
+	for i := 1; i < 8; i++ {
+		eightFrames = append(eightFrames, register("frame", []byte{byte(i + 10)}))
+	}
+	transcript := register("transcript", []byte("{}"))
+	projectArt := register("project", []byte("avp"))
+	tampered := register("frame", []byte{2})
+	path, _, err := svc.skillArtifactPath(t.Context(), run, tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte{3}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want error
+	}{
+		{"neither", `{}`, model.ErrArgument},
+		{"both", fmt.Sprintf(`{"id":%q,"ids":[%q]}`, first, first), model.ErrArgument},
+		{"both-empty-ids", fmt.Sprintf(`{"id":%q,"ids":[]}`, first), model.ErrArgument},
+		{"both-null-ids", fmt.Sprintf(`{"id":%q,"ids":null}`, first), model.ErrArgument},
+		{"both-empty-id", fmt.Sprintf(`{"id":"","ids":[%q]}`, first), model.ErrArgument},
+		{"null-id", `{"id":null}`, model.ErrArgument},
+		{"null-ids", `{"ids":null}`, model.ErrArgument},
+		{"whitespace-single-id", `{"id":"   "}`, model.ErrArgument},
+		{"whitespace-batch-id", fmt.Sprintf(`{"ids":[%q,"   "]}`, first), model.ErrArgument},
+		{"empty-list", `{"ids":[]}`, model.ErrArgument},
+		{"empty-id", fmt.Sprintf(`{"ids":[%q,""]}`, first), model.ErrArgument},
+		{"nine", fmt.Sprintf(`{"ids":[%q,"2","3","4","5","6","7","8","9"]}`, first), model.ErrArgument},
+		{"duplicate", fmt.Sprintf(`{"ids":[%q,%q]}`, first, first), model.ErrArgument},
+		{"transcript", fmt.Sprintf(`{"ids":[%q,%q]}`, first, transcript), model.ErrArgument},
+		{"project", fmt.Sprintf(`{"ids":[%q,%q]}`, first, projectArt), model.ErrArgument},
+		{"total-over-limit", fmt.Sprintf(`{"ids":[%q,%q]}`, first, large), model.ErrArgument},
+		{"missing", fmt.Sprintf(`{"ids":[%q,"missing"]}`, first), model.ErrNotFound},
+		{"bad-sha", fmt.Sprintf(`{"ids":[%q,%q]}`, first, tampered), model.ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Check dispatch directly so the outer transaction cannot mask partial writes.
+			candidate := run
+			result, err := svc.dispatchSkillTool(t.Context(), &candidate, harnessSnapshot{}, "artifacts.get", []byte(tc.raw))
+			if !errors.Is(err, tc.want) || len(result) != 0 {
+				t.Fatalf("got %v and %d bytes, want %v with no payload", err, len(result), tc.want)
+			}
+			for i, frame := range candidate.Frames {
+				if frame.Inspected || run.Frames[i].Inspected {
+					t.Fatalf("failed batch marked frame %d inspected", i)
+				}
+			}
+		})
+	}
+	t.Run("max-eight-frames-ok", func(t *testing.T) {
+		candidate := run
+		raw, _ := json.Marshal(map[string]any{"ids": eightFrames})
+		result, err := svc.dispatchSkillTool(t.Context(), &candidate, harnessSnapshot{}, "artifacts.get", raw)
+		if err != nil {
+			t.Fatalf("8-frame batch failed: %v", err)
+		}
+		var out struct {
+			Items []struct {
+				Artifact skill.Artifact `json:"artifact"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(result, &out); err != nil || len(out.Items) != 8 {
+			t.Fatalf("unexpected 8-frame payload: %v count=%d", err, len(out.Items))
+		}
+		inspected := 0
+		for i, frame := range candidate.Frames {
+			if frame.Inspected {
+				inspected++
+			}
+			if run.Frames[i].Inspected {
+				t.Fatalf("shallow copy mutated original run.Frames[%d]", i)
+			}
+		}
+		if inspected != 8 {
+			t.Fatalf("expected 8 inspected frames, got %d", inspected)
+		}
+	})
+	t.Run("exact-16mib-limit-ok", func(t *testing.T) {
+		candidate := run
+		raw, _ := json.Marshal(map[string]any{"ids": []string{halfA, halfB}})
+		result, err := svc.dispatchSkillTool(t.Context(), &candidate, harnessSnapshot{}, "artifacts.get", raw)
+		if err != nil || !bytes.Contains(result, []byte(halfA)) || !bytes.Contains(result, []byte(halfB)) {
+			t.Fatalf("exact 16 MiB batch failed: %v", err)
+		}
+	})
+	raw, _ := json.Marshal(map[string]string{"id": transcript})
+	result, err := svc.dispatchSkillTool(t.Context(), &run, harnessSnapshot{}, "artifacts.get", raw)
+	if err != nil || !bytes.Contains(result, []byte(`"base64":"e30="`)) || bytes.Contains(result, []byte(`"items"`)) {
+		t.Fatalf("single transcript: %s %v", result, err)
 	}
 }

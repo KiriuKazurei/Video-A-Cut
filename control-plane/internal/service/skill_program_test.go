@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -380,6 +381,135 @@ func TestSequenceFramesInspectsComposedProgramBeforeReviewFinish(t *testing.T) {
 	ids, _ := body["program_frame_ids"].([]any)
 	if len(ids) != 1 || ids[0] != frame["id"] {
 		t.Fatalf("finish did not keep the inspected program frame: %+v", body["program_frame_ids"])
+	}
+}
+
+func TestSubtitleSidecarAgentAndDesktopDelivery(t *testing.T) {
+	for _, name := range []string{"ffmpeg", "ffprobe", "node"} {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Skip(name + " not installed")
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		caption     string
+		blockExport bool
+	}{
+		{name: "with-cue", caption: "VAC sidecar regression"},
+		{name: "without-cues"},
+		{name: "export-error", blockExport: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, root, projectID, sequenceID := programProject(t)
+			ctx := t.Context()
+			source := filepath.Join(root, "clip.mp4")
+			programClip(t, source, "blue")
+			imported, err := svc.ImportProjectResource(ctx, projectID, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := programRun(t, svc, projectID, sequenceID, "video-use", "lightweight", "edit", "sidecar", 2)
+			view, err := svc.Timeline(ctx, projectID, sequenceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit := func(key string, op project.Operation) {
+				t.Helper()
+				run, _, err = programTool(t, svc, run, "timeline.edit", key, map[string]any{"command": project.Command{
+					Session: view.Session, ExpectedRevision: view.Sequence.Revision, IdempotencyKey: key,
+					Operations: []project.Operation{op},
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				view, err = svc.Timeline(ctx, projectID, sequenceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			edit("insert", project.Operation{Type: "clip.insert", TrackID: view.Sequence.Tracks[0].ID, ResourceID: imported.Document.Resources[0].ID})
+			if tc.caption != "" {
+				clip := view.Sequence.Tracks[0].Clips[0]
+				clip.Effects.Subtitles = []project.SubtitleCue{{Text: tc.caption, Duration: clip.Duration}}
+				edit("caption", project.Operation{Type: "clip.update", ClipIDs: []string{clip.ID}, Effects: &clip.Effects})
+			}
+
+			if tc.blockExport {
+				// Force MkdirAll to fail with a real PathError under the workspace.
+				parent := filepath.Join(root, "workspace", "sequences", projectID)
+				if err := os.MkdirAll(parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(parent, sequenceID), []byte("blocked"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := &service.SequenceExportOptions{PresetID: "mp4-720p-v1", Subtitles: "sidecar"}
+			args, err := json.Marshal(map[string]any{"sequence_revision": view.Sequence.Revision, "content_version": view.ContentVersion, "export": opts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, raw, err := svc.ExecuteSkillTool(ctx, "agent:editor", run.ID, skill.ToolRequest{
+				Name: "run.finish", ExpectedVersion: run.Version, IdempotencyKey: "deliver", Arguments: args,
+			})
+			payload := string(raw)
+			if tc.blockExport {
+				if !errors.Is(err, model.ErrInvalidState) || len(raw) != 0 {
+					t.Fatalf("expected export failure without a result, got %s %v", raw, err)
+				}
+				payload += err.Error() + run.RecoveryHint
+			} else if err != nil || run.State != "succeeded" {
+				t.Fatalf("sidecar finish: %s %v", run.State, err)
+			}
+			// Normalize JSON-escaped Windows paths as well as literal separators.
+			normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(payload, `\\`, "/"), `\`, "/"))
+			for _, path := range []string{root, filepath.Join(root, "workspace"), filepath.Join(root, "delivery")} {
+				if strings.Contains(normalized, strings.ToLower(filepath.ToSlash(path))) {
+					t.Fatalf("run.finish leaked %q", path)
+				}
+			}
+			if tc.blockExport {
+				return
+			}
+			if tc.caption == "" {
+				if bytes.Contains(raw, []byte(`"subtitle_sidecar"`)) || bytes.Contains(raw, []byte(`"subtitle_artifact"`)) {
+					t.Fatalf("unexpected subtitle fields without cues: %s", raw)
+				}
+				return
+			}
+			var result struct {
+				Sidecar  string         `json:"subtitle_sidecar"`
+				Subtitle skill.Artifact `json:"subtitle_artifact"`
+				Summary  struct {
+					Subtitle skill.Artifact `json:"subtitle_artifact"`
+				} `json:"delivery_summary"`
+			}
+			if err := json.Unmarshal(raw, &result); err != nil {
+				t.Fatal(err)
+			}
+			art := result.Subtitle
+			if art.ID == "" || strings.ContainsAny(art.ID, `:/\`) || result.Sidecar != art.ID || art.Kind != "srt" || art.Size <= 0 || !reflect.DeepEqual(result.Summary.Subtitle, art) {
+				t.Fatalf("invalid SRT metadata: %+v", result)
+			}
+			path, registered, err := svc.SkillArtifactPath(ctx, "agent:editor", run.ID, art.ID)
+			if err != nil || !reflect.DeepEqual(registered, art) {
+				t.Fatalf("unverified SRT: %+v %v", registered, err)
+			}
+			srt, err := os.ReadFile(path)
+			if err != nil || !bytes.Contains(srt, []byte(tc.caption)) {
+				t.Fatalf("missing cue: %q %v", srt, err)
+			}
+			report, err := svc.ExportSequence(ctx, projectID, sequenceID, service.SequencePreviewRequest{
+				Session: view.Session, ExpectedRevision: view.Sequence.Revision, ContentVersion: view.ContentVersion,
+				Path: filepath.Join(root, "desktop.mp4"), Export: opts,
+			})
+			if err != nil || report.SubtitleSidecar != filepath.Join(root, "desktop.srt") {
+				t.Fatalf("desktop sidecar path: %q %v", report.SubtitleSidecar, err)
+			}
+			if data, err := os.ReadFile(report.SubtitleSidecar); err != nil || !bytes.Equal(data, srt) {
+				t.Fatalf("desktop SRT differs: %v", err)
+			}
+		})
 	}
 }
 

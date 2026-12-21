@@ -266,9 +266,24 @@ def agent(request):
     def replace_image(row):
         row = dict(row)
         result = row.get('result')
-        if isinstance(result, dict) and result.get('base64') and result.get('artifact', {}).get('kind') == 'frame':
+        if not isinstance(result, dict):
+            return row
+        if result.get('base64') and isinstance(result.get('artifact'), dict) and result['artifact'].get('kind') == 'frame':
             images.append(result['base64'])
             row['result'] = {'artifact': result['artifact'], 'image_index': len(images)-1}
+        elif isinstance(result.get('items'), list):
+            replaced_items = []
+            changed = False
+            for item in result['items']:
+                if (isinstance(item, dict) and item.get('base64')
+                        and isinstance(item.get('artifact'), dict) and item['artifact'].get('kind') == 'frame'):
+                    images.append(item['base64'])
+                    replaced_items.append({'artifact': item['artifact'], 'image_index': len(images)-1})
+                    changed = True
+                else:
+                    replaced_items.append(item)
+            if changed:
+                row['result'] = {**result, 'items': replaced_items}
         return row
     history = [replace_image(row) for row in history]
     if sum(len(i) for i in images) > 3*1024*1024:
@@ -286,7 +301,7 @@ def agent(request):
               'Use current image_resources IDs in composition.images or document.nodes (kind image); image layers support x/y/width/height/dx/dy/from_frame/to_frame and mode layer/source. Never put images inside document.images or supply a filesystem path. '
               'Inspect actual frame artifacts with artifacts.get, import to the launch sequence, edit and then finish with sequence_revision/content_version. '
               'media.list {}; media.get_frames {media_id?,every?,interval_seconds?,threshold?,coverage_seconds?}; '
-              'media.transcribe {media_id}; artifacts.get {id}; summaries.get {}; summaries.submit '
+              'media.transcribe {media_id}; artifacts.get {id} or {ids:[]}; summaries.get {}; summaries.submit '
               '{model,narrative,beats:[],timeline:[{media_id,start,end,description,confidence,frame_ids:[]}]}; '
               'scripts.propose {body,segments:[{media_id,start,end,narration}],subtitles}; '
               'renders.create {}; renders.inspect {}; renders.review {plan_version,frame_ids,verdict,issues:[]}; artifacts.list {}; run.finish {}. '

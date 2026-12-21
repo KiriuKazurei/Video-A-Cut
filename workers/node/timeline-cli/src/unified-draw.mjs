@@ -1,4 +1,4 @@
-import {readFile, writeFile, mkdir, mkdtemp, rm, stat, rename} from 'node:fs/promises';
+import {readFile, writeFile, mkdir, mkdtemp, readdir, rm, stat, rename} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
@@ -9,7 +9,10 @@ import puppeteer from 'puppeteer-core';
 import {guardPage,listenDrawServer} from './draw-network.mjs';
 import {prepareImages} from './draw-images.mjs';
 import {runTool,probeMedia} from './media.mjs';
-import {drawFrameContext} from './draw-time.mjs';
+import {drawFrameContext,drawKeyframeValues} from './draw-time.mjs';
+import {sequenceEncodeThreads} from './sequence-encode.mjs';
+import {sequenceFileHash} from './sequence.mjs';
+const runtimeVersion='vac-unified-1';
 const require=createRequire(import.meta.url), directory=dirname(fileURLToPath(import.meta.url));
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const script=value=>value.replace(/<\/script/gi,'<\\/script');
@@ -172,47 +175,163 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
   };
 }
 
+// Only compare within one immutable document. Static node properties belong
+// to the disk cache key, while child activation follows the parent's clock.
+export function drawFrameVisualSignature(document,frame) {
+  const times=new Map();
+  return JSON.stringify(document.nodes.map(node=>{
+    const time=drawFrameContext(document,node.id,frame,times);
+    if(!time.active)return [node.id,false];
+    return [node.id,true,node.kind==='source'?time.frame:null,
+      node.keyframes?.length?drawKeyframeValues(node,time):null];
+  }));
+}
+
+async function writeFileAtomic(target,bytes) {
+  const temporary=target+'.partial';
+  try {
+    await writeFile(temporary,bytes);
+    await rename(temporary,target);
+  } catch(error) {
+    await rm(temporary,{force:true}).catch(()=>{});
+    throw error;
+  }
+}
+
+function createBoundedWriter(limit=4) {
+  const pending=new Set();
+  let failure;
+  return {
+    async enqueue(write) {
+      while(pending.size>=limit)await Promise.race(pending);
+      if(failure)throw failure;
+      const task=Promise.resolve().then(write).catch(error=>{failure??=error;})
+        .finally(()=>pending.delete(task));
+      pending.add(task);
+    },
+    async drain({suppressError=false}={}) {
+      await Promise.all(pending);
+      if(failure&&!suppressError)throw failure;
+    }
+  };
+}
+
+async function cachedPNG(path,entry) {
+  if(!Number.isSafeInteger(entry?.size)||entry.size<=0||!entry.sha256)return;
+  try {
+    const info=await stat(path);
+    if(!info.isFile()||info.size!==entry.size)return;
+    const png=await readFile(path);
+    if(png.length===entry.size&&hash(png)===entry.sha256)return png;
+  } catch(error) {
+    if(error.code!=='ENOENT')throw error;
+  }
+}
+
+// Open lazily and retain at most one previous PNG besides the bounded writes.
+async function writeDrawFrames({document,assets,output_dir,from=0,to=document.duration_frames,step=1,
+  scale=1,openHost,composition,frames}) {
+  const writer=createBoundedWriter();
+  let host,previous,changed=false,primaryError;
+  try {
+    for(let frame=from;frame<to;frame+=step) {
+      const name=String(frame/step).padStart(6,'0')+'.png',target=join(output_dir,name);
+      const cached=frames&&await cachedPNG(target,frames[name]);
+      if(cached) {
+        // A full hit needs no scene traversal, even for nested time graphs.
+        previous={frame,png:cached,entry:frames[name]};
+        continue;
+      }
+      const signature=drawFrameVisualSignature(document,frame);
+      const reuse=previous&&signature===(previous.signature??drawFrameVisualSignature(document,previous.frame));
+      let png;
+      if(reuse)png=previous.png;
+      else {
+        host??=await openHost({document,assets,output_dir});
+        const request=composition?{frame,request_id:'export-'+frame,revision:composition.revision,
+          content_version:composition.content_version}:{frame,request_id:'source-'+frame,scale};
+        png=(await host.seek(request)).png;
+      }
+      await writer.enqueue(()=>writeFileAtomic(target,png));
+      const entry=frames&&(reuse?previous.entry:{size:png.length,sha256:hash(png)});
+      if(frames)frames[name]=entry;
+      previous={frame,png,signature,entry};
+      changed=true;
+    }
+    // A cache-only request bypasses prepareImages. Still verify imported files.
+    if(!host)for(const asset of assets??[]) {
+      if(await sequenceFileHash(asset.path)!==asset.sha256)throw Error('Image binding changed: '+asset.resource_id);
+    }
+    return changed;
+  } catch(error) {
+    primaryError=error;
+    throw error;
+  } finally {
+    try {await writer.drain({suppressError:Boolean(primaryError)});} finally {await host?.close();}
+  }
+}
+
+async function outputFrameCount(media,path,run) {
+  const frames=media.video?.frames;
+  if(Number.isSafeInteger(frames)&&frames>0)return frames;
+  for(const type of ['packets','frames']) {
+    const field='nb_read_'+type;
+    try {
+      const result=JSON.parse(await run('ffprobe',['-v','error','-count_'+type,'-select_streams','v:0',
+        '-show_entries','stream='+field,'-of','json',path],{timeoutMs:60_000}));
+      const count=Number(result.streams?.[0]?.[field]);
+      if(Number.isSafeInteger(count)&&count>0)return count;
+    } catch(error) {
+      if(type==='frames'||error.name==='AbortError')throw error;
+    }
+  }
+}
+
 // The encoder sees one final RGBA frame sequence. No per-engine H.264 intermediates.
-export async function renderUnifiedDraw(input) {
+export async function renderUnifiedDraw(input,{run=runTool,probe=probeMedia,openHost=openUnifiedDraw}={}) {
   const c=input.composition,d=c.document;await validateUnified(d);
   const output=resolve(input.output_dir);await mkdir(output,{recursive:true});
   const format=input.format??'mp4';
   if(!['mp4','webm-alpha','prores4444'].includes(format))throw Error('Unsupported drawing output format');
   const filename=format==='mp4'?'program.mp4':format==='webm-alpha'?'program.webm':'program.mov';
-  const stage=await mkdtemp(join(output,'.unified-'));let host;
+  const stage=await mkdtemp(join(output,'.unified-')),outputPath=join(stage,filename);
   try{
-    host=await openUnifiedDraw({document:d,assets:input.assets,output_dir:stage});
-    for(let frame=0;frame<d.duration_frames;frame++){
-      const result=await host.seek({frame,revision:c.revision,content_version:c.content_version,request_id:'export-'+frame});
-      await writeFile(join(stage,String(frame).padStart(6,'0')+'.png'),result.png);
-    }
-    await host.close();host=null;
+    await writeDrawFrames({document:d,assets:input.assets,output_dir:stage,composition:c,openHost});
+    const threads=sequenceEncodeThreads(input.threads);
     const codec=format==='mp4'?['-c:v','libx264','-crf','18','-pix_fmt','yuv420p','-movflags','+faststart']:format==='webm-alpha'?['-c:v','libvpx-vp9','-pix_fmt','yuva420p','-auto-alt-ref','0','-crf','18','-b:v','0']:['-c:v','prores_ks','-profile:v','4','-pix_fmt','yuva444p10le'];
-    await runTool('ffmpeg',['-v','error','-nostdin','-y','-framerate',`${d.canvas.fps.num}/${d.canvas.fps.den}`,'-i',join(stage,'%06d.png'),'-frames:v',String(d.duration_frames),...codec,'-threads','1',join(stage,filename)],{timeoutMs:300000});
-    const media=await probeMedia(join(stage,filename));
-    // WebM and ProRes often omit nb_frames; count decoded frames rather than
-    // interpreting missing container bookkeeping as a successful/failed render.
-    const counted=JSON.parse(await runTool('ffprobe',['-v','error','-count_frames','-select_streams','v:0','-show_entries','stream=nb_read_frames','-of','json',join(stage,filename)]));
-    if(media.video?.width!==d.canvas.width||media.video?.height!==d.canvas.height||Number(counted.streams?.[0]?.nb_read_frames)!==d.duration_frames)throw Error('Unified output frame validation failed');
-    const bytes=await readFile(join(stage,filename));
-    const report={environment_version:input.environment_version??'',engine:'unified',runtime_version:'vac-unified-1',content_version:c.content_version,sha256:hash(bytes),size_bytes:(await stat(join(stage,filename))).size,width:d.canvas.width,height:d.canvas.height,frames:d.duration_frames,duration:d.duration_frames*d.canvas.fps.den/d.canvas.fps.num,format,alpha:format==='mp4'?'opaque':'straight',color_space:'srgb',file:filename};
-    await rename(join(stage,filename),join(output,filename));await writeFile(join(output,'program.json.partial'),JSON.stringify(report));await rename(join(output,'program.json.partial'),join(output,'program.json'));
+    await run('ffmpeg',['-v','error','-nostdin','-y','-framerate',`${d.canvas.fps.num}/${d.canvas.fps.den}`,'-i',join(stage,'%06d.png'),'-frames:v',String(d.duration_frames),...codec,'-threads',String(threads),outputPath],{timeoutMs:300000});
+    const media=await probe(outputPath);
+    if(media.video?.width!==d.canvas.width||media.video?.height!==d.canvas.height||await outputFrameCount(media,outputPath,run)!==d.duration_frames)throw Error('Unified output frame validation failed');
+    const report={environment_version:input.environment_version??'',engine:'unified',runtime_version:runtimeVersion,content_version:c.content_version,sha256:await sequenceFileHash(outputPath),size_bytes:(await stat(outputPath)).size,width:d.canvas.width,height:d.canvas.height,frames:d.duration_frames,duration:d.duration_frames*d.canvas.fps.den/d.canvas.fps.num,format,alpha:format==='mp4'?'opaque':'straight',color_space:'srgb',file:filename};
+    await rename(outputPath,join(output,filename));await writeFileAtomic(join(output,'program.json'),JSON.stringify(report));
     return report;
-  }finally{try{await host?.close();}finally{await rm(stage,{recursive:true,force:true});}}
+  }finally{await rm(stage,{recursive:true,force:true});}
 }
 
 /** FrameSource used by sequence composition: editable source -> lossless RGBA
  * frames, with its own rational source clock. Final sequence encoding happens
  * once after footage, audio, subtitles and drawing pixels are composed. */
-export async function prepareDrawFrameSource({document,assets=[],output_dir,from_frame=0,to_frame=document.duration_frames,scale=1,frame_step=1}) {
+export async function prepareDrawFrameSource({document,assets=[],output_dir,from_frame=0,to_frame=document?.duration_frames,scale=1,frame_step=1},{openHost=openUnifiedDraw}={}) {
+  if(!Number.isSafeInteger(document?.duration_frames)||document.duration_frames<1||!Number.isSafeInteger(frame_step)||frame_step<1||!Number.isSafeInteger(from_frame)||from_frame<0||from_frame>=document.duration_frames||from_frame%frame_step||!Number.isSafeInteger(to_frame)||to_frame<=from_frame)throw Error('Invalid drawing frame range');
   await mkdir(output_dir,{recursive:true});
-  const host=await openUnifiedDraw({document,assets,output_dir});
-  try{
-    for(let frame=from_frame;frame<Math.min(to_frame,document.duration_frames);frame+=frame_step){
-      const result=await host.seek({frame,scale,request_id:'source-'+frame});
-      await writeFile(join(output_dir,String(frame/frame_step).padStart(6,'0')+'.png'),result.png);
+  const bindings=assets.map(a=>({resource_id:a.resource_id,binding:a.binding_sha256??a.sha256,sha256:a.sha256}))
+    .sort((a,b)=>a.resource_id<b.resource_id?-1:a.resource_id>b.resource_id?1:0);
+  const spec_hash=hash(JSON.stringify({runtime_version:runtimeVersion,document,assets:bindings,scale,frame_step}));
+  const manifest=join(output_dir,'.draw-cache.json');
+  let cache;
+  try {cache=JSON.parse(await readFile(manifest,'utf8'));}
+  catch(error) {if(error.code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
+  const validCache=cache?.spec_hash===spec_hash&&cache.frames&&typeof cache.frames==='object'&&!Array.isArray(cache.frames);
+  if(!validCache) {
+    await rm(manifest,{force:true});
+    for(const entry of await readdir(output_dir,{withFileTypes:true})) {
+      if(entry.isFile()&&/^\d{6}\.png(?:\.partial)?$/.test(entry.name))await rm(join(output_dir,entry.name),{force:true});
     }
-  }finally{await host.close();}
+  }
+  const frames=validCache?cache.frames:{};
+  const changed=await writeDrawFrames({document,assets,output_dir,openHost,frames,scale,
+    from:from_frame,to:Math.min(to_frame,document.duration_frames),step:frame_step});
+  if(changed)await writeFileAtomic(manifest,JSON.stringify({spec_hash,frames}));
   return join(output_dir,'%06d.png');
 }
 

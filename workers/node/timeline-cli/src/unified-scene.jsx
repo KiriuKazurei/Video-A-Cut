@@ -6,7 +6,7 @@ import {Player} from '@remotion/player';
 import {Freeze} from 'remotion';
 import * as Remotion from 'remotion';
 import * as ReactJSX from 'react/jsx-runtime';
-import {drawFrameContext} from './draw-time.mjs';
+import {drawFrameContext,drawKeyframeValues} from './draw-time.mjs';
 
 const pending = new Map();
 const sources = {};
@@ -59,11 +59,9 @@ function Scene({document, frame, requestKey, assets, html}) {
     let t = node.transform ?? {};
     let opacity=node.opacity??1;
     if(node.keyframes?.length){
-      const at=time.parent_frame-node.from,keys=node.keyframes;
-      const b=keys.find(k=>k.frame>=at)??keys.at(-1),a=[...keys].reverse().find(k=>k.frame<=at)??keys[0];
-      const progress=b.frame===a.frame?0:(at-a.frame)/(b.frame-a.frame);
-      t={...t,x:a.x+(b.x-a.x)*progress,y:a.y+(b.y-a.y)*progress};
-      if(a.opacity!==undefined&&b.opacity!==undefined)opacity=a.opacity+(b.opacity-a.opacity)*progress;
+      const values=drawKeyframeValues(node,time);
+      t={...t,x:values.x,y:values.y};
+      opacity=values.opacity;
     }
     const source = document.sources.find(s => s.id === node.source_id);
     const clock=time.fps,local=time.frame;
