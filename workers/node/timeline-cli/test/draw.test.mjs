@@ -4,14 +4,15 @@ import {mkdir,mkdtemp,readdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkDraw,renderDraw,drawBrowser} from '../src/draw-runtime.mjs';
-import {runTool} from '../src/media.mjs';
+import {runTool,spawnMediaTool,probeMedia} from '../src/media.mjs';
+import {EventEmitter} from 'node:events';
 import {createServer} from 'node:http';
 import puppeteer from 'puppeteer-core';
 import {guardPage} from '../src/draw-network.mjs';
 import {spawn,execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {prepareImages} from '../src/draw-images.mjs';
-import {drawFrameVisualSignature,prepareDrawFrameSource,renderUnifiedDraw} from '../src/unified-draw.mjs';
+import {drawRenderConcurrency,streamDrawFrames,hasCompleteDrawFrameCache,encodeDrawStream,drawFrameVisualSignature,prepareDrawFrameSource,renderUnifiedDraw} from '../src/unified-draw.mjs';
 import {sequenceEncodeThreads} from '../src/sequence-encode.mjs';
 const html='<!doctype html><html><head><style>body{margin:0;background:#101820}#root{position:relative;width:320px;height:180px;overflow:hidden}#box{position:absolute;top:60px;width:40px;height:40px;background:#ff8800}</style></head><body><div id="root" data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div id="box"></div><span style="color:white">VAC draw</span></div><script>const tl=gsap.timeline({paused:true});tl.to("#box",{x:200,duration:1,ease:"none"},0);window.__timelines={root:tl};</script></body></html>';
 const react='import React from "react";import {AbsoluteFill,useCurrentFrame} from "remotion";export default function Scene(){const frame=useCurrentFrame();return <AbsoluteFill style={{background:"#101820"}}><div style={{position:"absolute",top:60,left:frame*6,width:40,height:40,background:"#ff8800"}}/><span style={{color:"white"}}>VAC draw</span></AbsoluteFill>}';
@@ -280,6 +281,222 @@ test('drawing signatures follow local source frames, activation and interpolated
   keys[2]={...key(4),[property]:0};
   assert.notEqual(sig(3),sig(4),property+' changes inside a single source frame');
  }
+});
+
+const movingDocument=(duration_frames=48)=>({
+ schema_version:1,canvas:{width:320,height:180,fps:{num:30,den:1}},duration_frames,
+ sources:[{id:'s',engine:'remotion',source:react}],
+ nodes:[{id:'n',kind:'source',source_id:'s',from:0,duration:duration_frames}]
+});
+
+test('drawRenderConcurrency clamps overrides and avoids short-lived pages',()=>{
+ const before=process.env.VAC_DRAW_CONCURRENCY;
+ try {
+  delete process.env.VAC_DRAW_CONCURRENCY;
+  const normal=drawRenderConcurrency(undefined,1800);
+  assert.ok(normal>=1&&normal<=4);
+  assert.equal(drawRenderConcurrency(8,7),1);
+  assert.equal(drawRenderConcurrency(8,8),2);
+  assert.equal(drawRenderConcurrency(99,1800),8);
+  assert.equal(drawRenderConcurrency(-2,1800),1);
+  process.env.VAC_DRAW_CONCURRENCY='6';
+  assert.equal(drawRenderConcurrency(undefined,48),6);
+  assert.equal(drawRenderConcurrency(3,48),3);
+  process.env.VAC_DRAW_CONCURRENCY='   ';
+  assert.equal(drawRenderConcurrency(undefined,1800),normal);
+ } finally {
+  if(before===undefined)delete process.env.VAC_DRAW_CONCURRENCY;
+  else process.env.VAC_DRAW_CONCURRENCY=before;
+ }
+});
+
+test('streamDrawFrames bounds in-flight seeks behind slow writes and orders out-of-order chunks',{timeout:5000},async()=>{
+ const completed=[],output=[],seen=[[],[],[]];
+ let claimed=0,peak=0,closed=0;
+ const openHost=async({pages})=>{
+  assert.equal(pages,3);
+  return {workers:seen.map(log=>({async seek({frame}){
+   log.push(frame);
+   peak=Math.max(peak,++claimed-output.length);
+   if(frame===0)await new Promise(resolve=>setTimeout(resolve,15));
+   completed.push(frame);
+   return {png:Buffer.from([frame])};
+  }})),close:async()=>{closed++;}};
+ };
+ await streamDrawFrames({document:movingDocument(80),concurrency:3,openHost,async writeFrame(png,frame){
+  if(frame%8===0)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(png[0],frame);
+  output.push(frame);
+ }});
+ assert.notEqual(completed[0],0);
+ assert.equal(peak,24);
+ assert.equal(closed,1);
+ assert.deepEqual(output,Array.from({length:80},(_,i)=>i));
+ for(const log of seen)assert.ok(log.length&&log.every((f,i)=>!i||f>log[i-1]));
+});
+
+test('streamDrawFrames validates ranges and reuses adjacent equivalent frames on a legacy host',async()=>{
+ const document={duration_frames:14,nodes:[]},seeks=[],output=[];
+ const options={document,from:2,to:18,step:2,openHost:async()=>({
+  seek:async({frame})=>{seeks.push(frame);return {png:Buffer.from([frame])};},close:async()=>{}
+ }),writeFrame:(png,frame)=>{assert.equal(png[0],2);output.push(frame);}};
+ for(const invalid of [{from:1},{step:0},{to:2},{to:NaN},{document:{duration_frames:1.2}}])
+  await assert.rejects(streamDrawFrames({...options,...invalid}),/Invalid drawing frame range/);
+ await streamDrawFrames(options);
+ assert.deepEqual(seeks,[2]);assert.deepEqual(output,[2,4,6,8,10,12]);
+});
+
+test('streamDrawFrames unwinds waiting producers and consumers on failure and cancellation',{timeout:5000},async()=>{
+ for(const mode of ['seek','write','cancel']){
+  const controller=new AbortController(),reason=Error(mode);
+  let closed=0,active=0;
+  const openHost=async()=>({workers:[0,1].map(()=>({async seek({frame}){
+   active++;
+   try {
+    await new Promise(resolve=>setImmediate(resolve));
+    if(mode==='seek'&&frame===9)throw reason;
+    return {png:Buffer.alloc(1)};
+   } finally {active--;}
+  }})),close:async()=>{assert.equal(active,0);closed++;}});
+  await assert.rejects(streamDrawFrames({document:movingDocument(),signal:controller.signal,concurrency:2,openHost,
+   async writeFrame(){
+    if(mode==='write')throw reason;
+    if(mode==='cancel')setImmediate(()=>controller.abort(reason));
+    await new Promise(()=>{});
+   }}),error=>error===reason);
+  assert.equal(closed,1);
+ }
+});
+
+test('drawing PNG slices share a bounded writer and publish every frame after parallel seeks',async()=>{
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'slices-'));
+ const options={document:movingDocument(24),output_dir,concurrency:3};
+ const logs=[[],[],[]];let active=0,peak=0,closed=0;
+ const openHost=async({pages})=>{
+  assert.equal(pages,3);
+  return {workers:logs.map(log=>({async seek({frame}){
+   peak=Math.max(++active,peak);
+   await new Promise(resolve=>setImmediate(resolve));
+   active--;log.push(frame);return {png:Buffer.from([frame])};
+  }})),close:async()=>{closed++;}};
+ };
+ assert.equal(await hasCompleteDrawFrameCache(options),false);
+ await prepareDrawFrameSource(options,{openHost});
+ assert.equal(peak,3);assert.equal(closed,1);
+ for(const [i,log] of logs.entries())assert.deepEqual(log,Array.from({length:8},(_,j)=>i*8+j));
+ const {frames}=JSON.parse(await readFile(join(output_dir,'.draw-cache.json')));
+ assert.equal(Object.keys(frames).length,24);
+ for(let i=0;i<24;i++){
+  const name=String(i).padStart(6,'0')+'.png',png=await readFile(join(output_dir,name));
+  assert.deepEqual(png,Buffer.from([i]));
+  assert.deepEqual(frames[name],{size:1,sha256:createHash('sha256').update(png).digest('hex')});
+ }
+ assert.equal(await hasCompleteDrawFrameCache(options),true);
+ await writeFile(join(output_dir,'000010.png'),Buffer.from([99]));
+ assert.equal(await hasCompleteDrawFrameCache(options),false);
+});
+
+test('unified tab pool guards each page and cleans up partially initialized shared browsers',{timeout:30000},async()=>{
+ const {openUnifiedDraw}=await import('../src/unified-draw.mjs');
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'tabs-'));
+ const document=movingDocument(24);
+ for(const fail of [true,false]){
+  const pages=[];
+  const browser={connected:true,async newPage(){
+   const index=pages.length,session=new EventEmitter(),commands=[];
+   session.send=async name=>{
+    commands.push(name);
+    if(fail&&index===1&&name==='Fetch.enable')throw Error('guard setup failed');
+   };
+   const page=Object.assign(new EventEmitter(),{
+    commands,closed:false,installs:0,scales:[],snapshots:[],
+    async createCDPSession(){return session;},
+    async goto(origin){this.origin=origin;},async waitForFunction(){},
+    async setViewport(size){this.size=size;},viewport(){return this.size;},
+    async addScriptTag(){this.installs++;},
+    async evaluate(fn,arg){
+     if(typeof arg==='number')this.scales.push(arg);
+     if(arg?.document)this.snapshots.push(arg);
+     return [];
+    },
+    async screenshot(){return Buffer.from('png');},
+    isClosed(){return this.closed;},async close(){this.closed=true;}
+   });
+   pages.push(page);
+   return page;
+  }};
+  const opening=openUnifiedDraw({document,output_dir,browser,pages:3});
+  if(fail)await assert.rejects(opening,/guard setup failed/);
+  else {
+   const host=await opening;
+   try {
+    assert.equal(host.diagnostics().pages,3);
+    assert.deepEqual(host.diagnostics().source_compiles,{s:1});
+    const seek=frame=>Promise.all(host.workers.map(w=>w.seek({frame,scale:.5})));
+    await seek(0);
+    const updated=host.update({...document,seed:7});
+    await Promise.all([updated,seek(1)]);
+    for(const page of pages){
+     assert.equal(page.installs,1);
+     assert.deepEqual(page.scales,[.5]);
+     assert.ok(page.snapshots[0].resources);
+     assert.equal(page.snapshots[1].resources,undefined);
+     assert.equal(page.snapshots[1].document.seed,7);
+    }
+   } finally {await host.close();}
+  }
+  assert.equal(pages.length,3);
+  assert.ok(pages.every(p=>p.closed&&p.commands.includes('Fetch.enable')));
+  assert.equal(new Set(pages.filter(p=>p.origin).map(p=>p.origin)).size,1);
+ }
+});
+
+test('unified stream cancellation closes the host and reaps the encoder before stage removal',{timeout:15000},async()=>{
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'cancel-'));
+ const controller=new AbortController(),reason=Error('cancel render');
+ let closed=0;
+ const openHost=async()=>({async seek(){controller.abort(reason);return {png:Buffer.alloc(1)};},async close(){closed++;}});
+ await assert.rejects(renderUnifiedDraw({composition:{document:movingDocument()},signal:controller.signal,output_dir},{openHost}),
+  error=>error===reason);
+ assert.equal(closed,1);
+ assert.deepEqual(await readdir(output_dir),[]);
+});
+
+test('media pipe abort and early FFmpeg exit close stdin and stop drawing',{timeout:15000},async()=>{
+ const ff=spawnMediaTool('ffmpeg',['-v','error','-f','image2pipe','-vcodec','png','-i','pipe:0','-f','null','-'],{pipeStdin:true});
+ const reason=Error('stop pipe');
+ ff.abort(reason);
+ await assert.rejects(ff.done,error=>error===reason);
+ assert.equal(ff.stdin.destroyed,true);
+ let closed=0,seeks=0;
+ await assert.rejects(encodeDrawStream(['-v','error','-invalid-vac-encoder-option'],{
+  document:movingDocument(1800),timeoutMs:10000,concurrency:1,
+  openHost:async()=>({async seek(){
+   seeks++;await new Promise(resolve=>setTimeout(resolve,5));return {png:Buffer.alloc(256*1024)};
+  },close:async()=>{closed++;}})
+ }),/ffmpeg exited/i);
+ assert.equal(closed,1);assert.ok(seeks<1800);
+ const aborted=new AbortController();aborted.abort(Error('pre-aborted'));
+ const pending=runTool('ffmpeg',['-version'],{signal:aborted.signal});
+ assert.equal(typeof pending?.then,'function','runTool must reject asynchronously on pre-aborted signals');
+ await assert.rejects(pending,/pre-aborted/);
+});
+
+test('unified image2pipe with two pages matches single-page disk pixels and frame count',{timeout:120000},async()=>{
+ const root=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'pipe-'));
+ const document=movingDocument(24),input={composition:{document,revision:1,content_version:'moving'}};
+ const results=[];
+ for(const stream of [false,true]){
+  const output_dir=join(root,stream?'stream':'disk');
+  await renderUnifiedDraw({...input,output_dir,stream,concurrency:stream?2:1});
+  const path=join(output_dir,'program.mp4'),media=await probeMedia(path);
+  assert.equal(media.video.frames,24);
+  const pixels=await runTool('ffmpeg',['-v','error','-i',path,'-pix_fmt','rgb24','-f','framemd5','-']);
+  assert.equal(pixels.split('\n').filter(row=>row.startsWith('0,')).length,24);
+  results.push({duration:media.duration,pixels});
+  assert.ok(!(await readdir(output_dir)).some(name=>name.startsWith('.unified-')));
+ }
+ assert.deepEqual(results[1],results[0]);
 });
 
 test('drawing PNG cache verifies bytes, avoids browser startup and invalidates changed render inputs',async()=>{

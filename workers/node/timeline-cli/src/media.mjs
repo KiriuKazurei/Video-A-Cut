@@ -1,23 +1,32 @@
 import { spawn } from 'node:child_process';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 
-export function runTool(command, args, { signal, timeoutMs, maxOutputBytes = 8 * 1024 * 1024, cwd } = {}) {
+export async function runTool(command, args, options = {}) {
+  return spawnMediaTool(command, args, { ...options, pipeStdin: false }).done;
+}
+
+export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputBytes = 8 * 1024 * 1024, cwd, pipeStdin = false } = {}) {
   // Local footage must not cause FFmpeg to fetch URLs hidden in a playlist.
   const name = basename(command).replace(/\.exe$/i, '').toLowerCase();
   if (name === 'ffprobe') args = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,matroska,webm,avi,mpegts,mpegvideo,flv,ogg,wav,mp3,aac,flac', ...args];
   if (name === 'ffmpeg') args = args.flatMap(value => value === '-i' ? ['-protocol_whitelist', 'file,pipe', value] : [value]);
   signal?.throwIfAborted();
-  return new Promise((done, fail) => {
-    const child = spawn(command, args, { windowsHide: true, cwd });
+  const child = spawn(command, args, { windowsHide: true, cwd, stdio: [pipeStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+  // A peer may close between write and drain. The process result remains authoritative.
+  if (pipeStdin) child.stdin.on('error', () => {});
+  let failed = false, failure, escalation, closed = false;
+  const stop = (error = new Error('Media tool aborted')) => {
+    if (closed || failed) return;
+    failed = true;
+    failure = error;
+    child.stdin?.destroy();
+    child.kill('SIGTERM');
+    escalation = setTimeout(() => child.kill('SIGKILL'), 1000);
+    escalation.unref();
+  };
+  const done = new Promise((resolve, fail) => {
     const stdout = [];
-    let stdoutBytes = 0, stderr = '', failure, escalation;
-    const stop = error => {
-      if (failure) return;
-      failure = error;
-      child.kill('SIGTERM');
-      escalation = setTimeout(() => child.kill('SIGKILL'), 1000);
-      escalation.unref();
-    };
+    let stdoutBytes = 0, stderr = '';
     const abort = () => stop(signal.reason);
     const timeout = timeoutMs > 0 ? setTimeout(() => stop(Object.assign(new Error(`${command} timed out`), { code: 'media_tool_timeout' })), timeoutMs) : undefined;
     timeout?.unref();
@@ -27,19 +36,22 @@ export function runTool(command, args, { signal, timeoutMs, maxOutputBytes = 8 *
       stdoutBytes += part.length;
       if (stdoutBytes > maxOutputBytes) {
         stop(Object.assign(new Error(`${command} output exceeds limit`), { code: 'media_tool_output_limit' }));
-      } else if (!failure) stdout.push(part);
+      } else if (!failed) stdout.push(part);
     });
     child.stderr.on('data', part => { stderr = (stderr + part.toString()).slice(-50_000); });
-    child.on('error', error => { failure ??= error; });
+    child.on('error', error => { if (!failed) { failed = true; failure = error; } });
     // Settle after close so callers can safely clean the process's working directory.
     child.on('close', code => {
+      closed = true;
+      child.stdin?.destroy();
       clearTimeout(timeout); clearTimeout(escalation);
       signal?.removeEventListener('abort', abort);
-      if (failure) fail(failure);
+      if (failed) fail(failure);
       else if (code !== 0) fail(new Error(`${command} exited ${code}: ${stderr.trim()}`));
-      else done(Buffer.concat(stdout).toString('utf8'));
+      else resolve(Buffer.concat(stdout).toString('utf8'));
     });
   });
+  return { stdin: child.stdin, done, abort: stop };
 }
 
 export function sourcePath(edlPath, src) {

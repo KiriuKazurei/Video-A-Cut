@@ -2,7 +2,7 @@ import {codeAudioTracks} from './code-audio.mjs';
 import {parameterValue,parameterExpression} from './code-parameters.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { runTool, probeMedia } from './media.mjs';
 import { normalizeSequenceEncode, sequenceEncodeThreads, sequenceEncodeTimeoutMs, sequenceFilterThreads, sequenceVideoCodecArgs, srtDocument } from './sequence-encode.mjs';
@@ -107,9 +107,12 @@ function transitionContext(neighbors,clip) {
 
 // Keep the image2 sequence on its original source clock, including dissolve handles.
 export function drawSourceFrameRange(sequence,resource,window,step=1) {
+ return drawSourceUsage(sequence,resource,window,step)?.range??null;
+}
+function drawSourceUsage(sequence,resource,window,step) {
  const chosen=selectedTracks(sequence),fps=sequence.fps.num/sequence.fps.den;
  const doc=resource.draw_document,sourceFPS=doc.canvas.fps.num/doc.canvas.fps.den;
- let minStart=Infinity,maxEnd=-Infinity;
+ let minStart=Infinity,maxEnd=-Infinity,visibleClipCount=0;
  for (const track of chosen) {
   if (track.kind!=='video' && !(track.kind==='code' && !track.hidden)) continue;
   const neighbors=visualNeighbors(chosen,track);
@@ -119,6 +122,7 @@ export function drawSourceFrameRange(sequence,resource,window,step=1) {
    const start=window?Math.max(0,window.start-clip.at):0;
    const end=Math.min(clip.duration+tailFrames,window?window.end-clip.at:Infinity);
    if (end<=start) continue;
+   visibleClipCount++;
    minStart=Math.min(minStart,seconds(clip.source_in)+start/fps*clip.speed);
    maxEnd=Math.max(maxEnd,seconds(clip.source_in)+end/fps*clip.speed);
   }
@@ -129,7 +133,9 @@ export function drawSourceFrameRange(sequence,resource,window,step=1) {
  let to=Math.min(doc.duration_frames,Math.ceil(maxEnd*sourceFPS)+step+1);
  from=Math.floor(from/step)*step;
  if (to<=from) to=Math.min(doc.duration_frames,from+step);
- return {from,to};
+ let streamTo=Math.min(doc.duration_frames,Math.ceil(maxEnd*sourceFPS)+1);
+ if (streamTo<=from) streamTo=Math.min(doc.duration_frames,from+1);
+ return {range:{from,to},streamTo,visibleClipCount};
 }
 const tempo = speed => { const filters = []; while (speed > 2) { filters.push('atempo=2'); speed /= 2; } while (speed < .5) { filters.push('atempo=0.5'); speed *= 2; } filters.push(`atempo=${n(speed)}`); return filters.join(','); };
 
@@ -145,7 +151,7 @@ export function sequenceGraph(sequence, resources, {frame,window}={}) {
  if(still&&(!Number.isSafeInteger(frame)||frame<0||frame>=frames))throw Error('预览帧超出序列范围');
  const duration = frames / fps, args = [], filters = [], cues = [], audio = [], frameLayers=[];
  if(window&&(!Number.isSafeInteger(window.start)||!Number.isSafeInteger(window.end)||window.start<0||window.end>frames||window.end<=window.start))throw Error('预览分段范围无效');
- let canvas = 'base', inputIndex = 0, layer = 0;
+ let canvas = 'base', inputIndex = 0, layer = 0, pipedInputs = 0;
  filters.push(`color=c=black:s=${sequence.width}x${sequence.height}:r=${rate}:d=${n(duration)},format=rgba[base]`);
  if(window)filters[0]=`color=c=black:s=${sequence.width}x${sequence.height}:r=${rate}:d=${n((window.end-window.start)/fps)},format=rgba,setpts=PTS+${window.start}[base]`;
  if(still){filters[0]=`color=c=black:s=${sequence.width}x${sequence.height}:r=${rate}:d=${n(1/fps)},format=rgba,setpts=PTS+${frame}[base]`;}
@@ -157,7 +163,9 @@ export function sequenceGraph(sequence, resources, {frame,window}={}) {
    const {previous,tailFrames}=transitionContext(neighbors,clip);
    if(still&&(frame<clip.at||frame>=clip.at+clip.duration+tailFrames))continue;
    if(window&&(clip.at>=window.end||clip.at+clip.duration+tailFrames<=window.start))continue;
-   if (!resource || !isAbsolute(resource.path) || /^[a-z]+:\/\//i.test(resource.path)) throw Error('片段资源缺失或不属于当前工程');
+   const pipe=resource?.draw_document&&resource.draw_stream===true&&resource.path==='pipe:0';
+   if (pipe && ++pipedInputs > 1) throw Error('同一序列最多只能流式传入一个绘制源');
+   if (!resource || (!pipe&&!isAbsolute(resource.path)) || /^[a-z]+:\/\//i.test(resource.path)) throw Error('片段资源缺失或不属于当前工程');
    if (!(clip.duration > 0 && clip.speed > 0) || clip.at < 0) throw Error('片段时间无效');
    const e = clip.effects, len = clip.duration / fps, at = clip.at / fps;
    if(track.kind==='video'||track.kind==='code')for(const cue of e.subtitles??[]){if(cue.frame<0||cue.duration<1||cue.frame+cue.duration>clip.duration)throw Error('字幕时间超出片段');if(still&&(frame<clip.at+cue.frame||frame>=clip.at+cue.frame+cue.duration))continue;cues.push({start:at+cue.frame/fps,end:at+(cue.frame+cue.duration)/fps,text:cue.text,font:cue.font,size:cue.size_px||36});}
@@ -169,7 +177,13 @@ export function sequenceGraph(sequence, resources, {frame,window}={}) {
    const tail = tailFrames / fps;
    if (tail && resource.kind !== 'image' && seconds(clip.source_out) + tail * clip.speed > Number(resource.metadata.duration) + 1e-6) throw Error('交叉溶解的前片段没有足够的源尾部，请缩短源出点');
    const seek=window&&(track.kind==='video'||track.kind==='code')&&resource.kind!=='image'&&!resource.draw_document?seconds(clip.source_in)+Math.max(0,window.start-clip.at)/fps*clip.speed:0;
-   if (resource.draw_document) {const rate=resource.draw_document.canvas.fps.num/resource.draw_document.canvas.fps.den;args.push('-itsoffset',n((resource.draw_start_frame||0)/rate),'-framerate',String(rate/(resource.draw_frame_step||1)),'-start_number',String((resource.draw_start_frame||0)/(resource.draw_frame_step||1)));}
+   if (resource.draw_document) {
+    const rate=resource.draw_document.canvas.fps.num/resource.draw_document.canvas.fps.den;
+    const start=resource.draw_start_frame||0,step=resource.draw_frame_step||1;
+    args.push('-itsoffset',n(start/rate),'-framerate',String(rate/step));
+    if(pipe)args.push('-f','image2pipe','-vcodec','png');
+    else args.push('-start_number',String(start/step));
+   }
    else if (resource.kind === 'image') args.push('-loop','1','-framerate',rate);
    else if(still)args.push('-ss',n(seconds(clip.source_in)+(frame-clip.at)/fps*clip.speed));
    else if(seek)args.push('-ss',n(seek));
@@ -351,6 +365,8 @@ export async function renderSequenceFrame(input,{run=runTool,drawFrame}={}) {
 
 export async function renderSequence(input,{run=runTool,probe=probeMedia,prepareDrawFrames,hashFile=sequenceFileHash}={}) {
  const {output_dir:output,content_version:version,window,preview=false}=input;
+ const {signal}=input;
+ signal?.throwIfAborted();
  const sequence=structuredClone(input.sequence);let previewScale=1;
  const longestEdge=Math.max(sequence.width,sequence.height);
  if(preview&&longestEdge>960){
@@ -369,19 +385,42 @@ export async function renderSequence(input,{run=runTool,probe=probeMedia,prepare
   }
  }
  sequenceGraph(sequence,input.resources.map(r=>r.draw_document?{...r,path:join(output,'draw.png')}:r),{window});
- const resources=[];
- for(const r of input.resources){
+ const draws=new Map();
+ for(const r of input.resources) {
   const doc=r.draw_document;
-  if(!doc){resources.push(r);continue;}
+  if(!doc)continue;
   const step=preview?Math.max(1,Math.ceil(doc.canvas.fps.num/doc.canvas.fps.den/8)):1;
-  const range=drawSourceFrameRange(sequence,r,window,step);
+  const usage=drawSourceUsage(sequence,r,window,step);
+  if(usage)draws.set(r,{...usage,step});
+ }
+ const resources=[];
+ let streamSpec,encodeDrawStream;
+ for(const r of input.resources) {
+  const usage=draws.get(r);
   // A hidden code clip still supplies the mixer's audio bindings.
-  if(!range){resources.push(r);continue;}
+  if(!usage){resources.push(r);continue;}
+  const {range,step,visibleClipCount}=usage,doc=r.draw_document;
   const directory=join(output,'draw-sources',createHash('sha256').update(r.id+':'+r.sha256).digest('hex'));
+  const options={frame_step:step,resource_id:r.id,document:doc,assets:r.assets,output_dir:directory,
+   from_frame:range.from,to_frame:range.to,scale:preview?Math.min(1,sequence.width/doc.canvas.width):1,
+   concurrency:input.draw_concurrency,signal};
+  const source={...r,draw_start_frame:range.from,draw_frame_step:step};
+  const frameCount=Math.ceil((range.to-range.from)/step);
+  if(!preview&&run===runTool&&!prepareDrawFrames&&input.stream_draw!==false&&draws.size===1&&
+     visibleClipCount===1&&(frameCount>=24||input.stream_draw===true)) {
+   const draw=await import('./unified-draw.mjs');
+   if(await draw.hasCompleteDrawFrameCache(options)) {
+    // The complete range and bindings were already verified. Avoid a second full disk scan.
+    resources.push({...source,path:join(directory,'%06d.png')});
+   } else {
+    streamSpec={document:doc,assets:r.assets,from:range.from,to:usage.streamTo,step,concurrency:input.draw_concurrency,allowEarlyExit:true};
+    encodeDrawStream=draw.encodeDrawStream;
+    resources.push({...source,path:'pipe:0',draw_stream:true});
+   }
+   continue;
+  }
   const prepare=prepareDrawFrames??(await import('./unified-draw.mjs')).prepareDrawFrameSource;
-  const path=await prepare({frame_step:step,resource_id:r.id,document:doc,assets:r.assets,output_dir:directory,
-   from_frame:range.from,to_frame:range.to,scale:preview?Math.min(1,sequence.width/doc.canvas.width):1});
-  resources.push({...r,path,draw_start_frame:range.from,draw_frame_step:step});
+  resources.push({...source,path:await prepare(options)});
  }
  const graph=sequenceGraph(sequence,resources,{window});await mkdir(output,{recursive:true});
  const snapshots=await checkSources(resources,hashFile);
@@ -396,19 +435,31 @@ export async function renderSequence(input,{run=runTool,probe=probeMedia,prepare
  const threads=sequenceEncodeThreads(encode.threads,{preview});
  const filterThreads=sequenceFilterThreads(threads,{preview,explicit:Boolean(input.encode)&&!preview});
  const timeoutMs=sequenceEncodeTimeoutMs({duration:graph.duration,width:encode.width||encode.maxWidth||sequence.width,height:encode.height||encode.maxHeight||sequence.height,filterCount:filters.length,preview});
- if(encode.codec==='hevc'){const encoders=await run('ffmpeg',['-hide_banner','-encoders'],{timeoutMs:15_000,maxOutputBytes:1024*1024});if(!/\blibx265\b/.test(encoders))throw Error('当前 FFmpeg 不支持 HEVC（libx265）');}
+ if(encode.codec==='hevc'){const encoders=await run('ffmpeg',['-hide_banner','-encoders'],{timeoutMs:15_000,maxOutputBytes:1024*1024,signal});if(!/\blibx265\b/.test(encoders))throw Error('当前 FFmpeg 不支持 HEVC（libx265）');}
  const temporary=join(output,'rendering.mp4'),final=join(output,'program.mp4');
  const rateArgs=encode.fpsNum&&encode.fpsDen?['-r',`${encode.fpsNum}/${encode.fpsDen}`]:[];
  const encodeStartedMs=Date.now();
- await run('ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-y',...graph.args,'-filter_complex_threads',String(filterThreads),'-filter_complex',filters.join(';'),'-map',`[${video}]`,'-map',`[${mix}]`,'-frames:v',String(graph.frames),'-t',n(graph.duration),...sequenceVideoCodecArgs(encode,{preview,fps:sequence.fps.num/sequence.fps.den}),...rateArgs,'-threads',String(threads),'-pix_fmt','yuv420p','-c:a','aac','-ar',String(sequence.sample_rate),'-movflags',preview?'+frag_keyframe+empty_moov+default_base_moof':'+faststart',temporary],{timeoutMs});
- const media=await probe(temporary);const durationSlack=encode.loudness||encode.fpsNum?0.5:2/(sequence.fps.num/sequence.fps.den);if (!media.video || !media.audio || Math.abs(media.duration-graph.duration)>durationSlack) throw Error('节目输出验证失败');
- const sha256=await sequenceFileHash(temporary);
- await recheckSources(snapshots,encodeStartedMs,hashFile);
- await rename(temporary,final);
+ const args=['-hide_banner','-loglevel','error',...(streamSpec?[]:['-nostdin']),'-y',...graph.args,'-filter_complex_threads',String(filterThreads),'-filter_complex',filters.join(';'),'-map',`[${video}]`,'-map',`[${mix}]`,'-frames:v',String(graph.frames),'-t',n(graph.duration),...sequenceVideoCodecArgs(encode,{preview,fps:sequence.fps.num/sequence.fps.den}),...rateArgs,'-threads',String(threads),'-pix_fmt','yuv420p','-c:a','aac','-ar',String(sequence.sample_rate),'-movflags',preview?'+frag_keyframe+empty_moov+default_base_moof':'+faststart',temporary];
+ let media,sha256;
+ try {
+  if(streamSpec) {
+   const stage=await mkdtemp(join(output,'.draw-stream-'));
+   try {await encodeDrawStream(args,{...streamSpec,output_dir:stage,timeoutMs,signal});}
+   finally {await rm(stage,{recursive:true,force:true});}
+  } else await run('ffmpeg',args,{timeoutMs,signal});
+  media=await probe(temporary,{signal});const durationSlack=encode.loudness||encode.fpsNum?0.5:2/(sequence.fps.num/sequence.fps.den);if (!media.video || !media.audio || Math.abs(media.duration-graph.duration)>durationSlack) throw Error('节目输出验证失败');
+  sha256=await sequenceFileHash(temporary);
+  await recheckSources(snapshots,encodeStartedMs,hashFile);
+  signal?.throwIfAborted();
+  await rename(temporary,final);
+ } catch(error) {
+  await rm(temporary,{force:true});
+  throw error;
+ }
  const basic_quality=preview?{sha256,status:'not_checked',audio_status:'not_checked',video_status:'not_checked',issues:[]}:await inspectBasicQuality({path:final,sha256,duration:graph.duration,...sequenceExpectations(sequence,resources,selectedTracks(sequence))},{run});
  const report={schema_version:2,content_version:version,sha256,basic_quality,frames:graph.frames,duration:graph.duration,width:media.video.width,height:media.video.height,fps:encode.fpsNum&&encode.fpsDen?{num:encode.fpsNum,den:encode.fpsDen}:sequence.fps,scope_group:sequence.scope_group || '',fonts:subtitles?.fonts || []};
 
- await writeFile(join(output,'sequence.json'),JSON.stringify({schema_version:2,sequence,resources:resources.map(({path,assets,...r})=>({...r,...(assets?{assets:assets.map(({path,...asset})=>asset)}:{})}))},null,2));
+ await writeFile(join(output,'sequence.json'),JSON.stringify({schema_version:2,sequence,resources:resources.map(({path,assets,draw_stream,...r})=>({...r,...(assets?{assets:assets.map(({path,...asset})=>asset)}:{})}))},null,2));
  await writeFile(join(output,'program.json'),JSON.stringify(report,null,2));if(preview)await rm(join(output,'draw-sources'),{recursive:true,force:true});return report;
 }
 

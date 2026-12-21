@@ -46,7 +46,7 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 | 工程、代码轨与整数帧编辑 | `project/timeline_test.go`、`project/draw_test.go`；Go既有包 | 保留迁移/锁/波纹/引用/独立源码；在原时间线文件补新条任务归属回归。 |
 | 参数语法、工作台与颜色 | Go `project/timeline_test.go`、`scriptsyntax/parse_test.go`，前端 `script_workbench_test.mjs`、`gain_envelope_test.mjs` | 维护共享语法/时间/错误、布局保存与局部同步、缩放/透明度/定时字幕、切割回解析、补全与高亮；前端完整清单由package.json唯一维护。 |
 | 局部Agent与真实服务 | `service/project_draw_test.go`、`project_workspace_test.go`、`project_media_test.go`、`draw_environment_test.go` | 保留冲突/部分成功/撤销/只读迁移；扩展既有分段用例检查实际声音、跨迁移轨转场与描述缓存。 |
-| 三引擎、像素与混音 | `workers/node/timeline-cli/test/{draw,sequence,script-workbench}.test.mjs`；`-Suite timeline` | 保留引擎寻址、声音、缩放/透明度、CPU/GPU/终渲一致、字幕清除、段落字幕及主动透明质量检查。复用 FFmpeg 夹具对照竖屏预览与终渲 ASS、SRT 原文，检查横竖屏与小画布的安全边距、描边阴影、中英文断行及组合字符。覆盖相邻帧签名、PNG 缓存命中与篡改、并发写失败清理、编码线程、容器/包/解码计数与真实 MP4 像素。 |
+| 三引擎、像素与混音 | `workers/node/timeline-cli/test/{draw,sequence,script-workbench}.test.mjs`；`-Suite timeline` | 保留引擎寻址、声音、缩放/透明度、CPU/GPU/终渲一致、字幕清除、段落字幕及主动透明质量检查。复用 FFmpeg 夹具对照竖屏预览与终渲 ASS、SRT 原文，检查横竖屏与小画布的安全边距、描边阴影、中英文断行及组合字符。覆盖相邻帧签名、PNG 缓存命中与篡改、并发写失败清理、编码线程、容器/包/解码计数与真实 MP4 像素。VAC-02 增补并发钳制、逐页隔离与初始化失败清理、滑动窗口保序及背压、切片补帧、取消和 FFmpeg 提前退出、双页直连与单页落盘逐帧解码对照。进程期限与输出上限沿用 `media-process.test.mjs`。 |
 | Shotcraft 镜头卡 | Go `internal/shotcraft`、HTTP/MCP 和脚本语法套件、前端工作台与 `script_workbench_smoke.mjs`、Node `draw.test.mjs` | 覆盖内置目录和署名、全局导入/导出/移除、SQLite 重开、用户卡补全、真实 PNG 抽帧和 MCP 构图保存、可编辑源入轨及 AVP 重开。 |
 | Agent模型上下文与Worker | `workers/python/tests/`；`-Suite python` | 保留现有套件，模型桩与真实质量分开；本轮路径辅助函数随命名StorageRoot联动。 |
 | 桌面启动与预览缓存 | `script_workbench_smoke.mjs`、Go `TestShotcraftLibraryHTTP` 和 `TestSequenceCurrentFrame` | 复用现有夹具。覆盖启动时取消/更换选择、故障恢复后自动打开、模板像素与同 ID 内容失效、并发缩略图、EDL 复用与工程重开静帧。 |
@@ -109,7 +109,7 @@ node scripts/update-interface-documentation.mjs --refresh-inventory --write
 | Go service/API/MCP 现有包 | 工程往返/隔离、CAS/幂等、Worker 边界、预算/历史、真实 FFmpeg 和本机模型夹具 |
 | `workers/node/timeline-cli/test/` | 预览/ASS/脚本真实渲染、哈希和跨语言输入；复用固定 clip_01.mp4 |
 | `control-plane/internal/project/timeline_test.go`、`service/project_timeline_test.go` | 多序列 v1/v2、整数帧/源采样、链接/锁定/波纹、CAS/幂等/整体撤销、重名引用与改名事务；扩展既有 service Skill 用例检查异步完成归属和撤销后重开去重 |
-| `workers/node/timeline-cli/test/sequence.test.mjs` | 共用节目/导出合成，真实源流、保持音调、混音/波形、变换、效果范围、溶解余量及字幕。覆盖绘制裁剪与步长、变速和转场同帧像素、隐藏代码轨声音、同路径摘要去重、100ms 稳定窗口与编码中篡改。复用本机 FFmpeg 生成的输入。 |
+| `workers/node/timeline-cli/test/sequence.test.mjs` | 共用节目/导出合成，真实源流、保持音调、混音/波形、变换、效果范围、溶解余量及字幕。覆盖绘制裁剪与步长、变速和转场同帧像素、隐藏代码轨声音、同路径摘要去重、100ms 稳定窗口与编码中篡改。复用本机 FFmpeg 生成的输入。VAC-02 增补带源入点的单源直连与磁盘导出对照，核对零帧文件、时长、帧数、每帧 RGB 摘要、音频 PCM 摘要与 RMS、快照字段、重复引用回退、完整缓存免启动 Chromium 和异常临时文件清理。 |
 | `workers/node/export-worker/test/` | owned task、取消/租约、输入/回执、摘要负向、恢复和发布 |
 | `workers/python/tests/` | 模型协议/重定向、声音、脚本、导入隔离与恢复；默认不下载模型 |
 | `scripts/verify-vu-runtime.ps1` | 现有真实 Go/Worker/MCP 连续流程；先按当前源码重建程序及匹配 runtime 清单 |

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { drawSourceFrameRange, sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform,
@@ -133,6 +133,89 @@ test('draw ranges use visible clips, local transition handles and aligned absolu
  first.source_in={value:5,scale:1};
  assert.deepEqual(drawSourceFrameRange(s,r,{start:0,end:2}),{from:119,to:120});
  assert.deepEqual(drawSourceFrameRange(s,r,{start:0,end:2},4),{from:116,to:120});
+});
+
+function streamFixture(resources) {
+ const sequence=seq(),canvas={width:320,height:180,fps:sequence.fps};
+ const draw={id:'draw',kind:'video',sha256:'moving',metadata:{duration:2,streams:[{index:0,codec_type:'video'}]},
+  draw_document:{schema_version:1,canvas,duration_frames:60,
+   sources:[{id:'s',engine:'remotion',source:'import React from "react";import {useCurrentFrame} from "remotion";export default function Scene(){return <div style={{position:"absolute",top:50,left:useCurrentFrame()*6,width:40,height:60,background:"rgba(0,0,255,.7)"}}/>;}'}],
+   nodes:[{id:'n',kind:'source',source_id:'s',from:0,duration:60}]}};
+ sequence.tracks=[{id:'base',kind:'video',clips:[clip('base')]},
+  {id:'drawing',kind:'code',clips:[{...clip('drawing'),resource_id:draw.id,source_in:{value:6,scale:30},source_out:{value:30,scale:30}}]},
+  {id:'tone',kind:'audio',clips:[clip('tone',2)]}];
+ return {sequence,resources:[...resources,draw],content_version:'stream'};
+}
+
+async function drawPNGs(output) {
+ try {return (await readdir(join(output,'draw-sources'),{recursive:true})).filter(name=>name.endsWith('.png'));}
+ catch(error){if(error.code==='ENOENT')return [];throw error;}
+}
+
+test('sequence image2pipe retains absolute source PTS, decoded frames and audio, and prefers a complete cache',{timeout:150000},async t=>{
+ const {root,resources}=await realFixture(),input=streamFixture(resources);
+ const directory=await mkdtemp(join(root,'pipe-')),disk=join(directory,'disk');
+ const results=[];
+ for(const stream_draw of [true,false]){
+  const output_dir=stream_draw?join(directory,'stream'):disk;
+  const report=await renderSequence({...input,output_dir,stream_draw,draw_concurrency:stream_draw?2:1});
+  const movie=join(output_dir,'program.mp4'),media=await probeMedia(movie);
+  const rms=await audioStat(movie,'lavfi.astats.Overall.RMS_level',.1,.4);
+  assert.equal(report.frames,24);assert.equal(media.video.frames,24);assert.ok(rms>-45);
+  assert.equal((await drawPNGs(output_dir)).length,stream_draw?0:26);
+  assert.ok(!(await readdir(output_dir)).some(name=>name.startsWith('.draw-stream-')||name==='rendering.mp4'));
+  const snapshot=JSON.parse(await readFile(join(output_dir,'sequence.json'),'utf8'));
+  const draw=snapshot.resources.find(r=>r.id==='draw');
+  assert.equal(draw.draw_start_frame,6);assert.equal('draw_stream' in draw,false);
+  const pixels=await runTool('ffmpeg',['-v','error','-i',movie,'-map','0:v','-pix_fmt','rgb24','-f','framemd5','-']);
+  const decoded=pixels.split('\n').filter(row=>row.startsWith('0,'));
+  assert.equal(decoded.length,24);
+  assert.ok(new Set(decoded.map(row=>row.split(',').at(-1))).size>8,'drawing must move');
+  const audio=await runTool('ffmpeg',['-v','error','-i',movie,'-map','0:a','-c:a','pcm_s16le','-f','md5','-']);
+  results.push({duration:media.duration,video:media.video,audioInfo:media.audio,rms,pixels,audio,snapshot});
+ }
+ assert.deepEqual(results[0],results[1]);
+ const {default:puppeteer}=await import('puppeteer-core');
+ const launch=t.mock.method(puppeteer,'launch',()=>{throw Error('complete PNG cache started a browser');});
+ const cached=await renderSequence({...input,output_dir:disk,stream_draw:true});
+ assert.equal(cached.frames,24);assert.equal(launch.mock.callCount(),0);
+});
+
+test('sequence image2pipe falls back to PNGs for two visible clips referencing one drawing',{timeout:90000},async()=>{
+ const {root,resources}=await realFixture(),input=streamFixture(resources);
+ const output_dir=await mkdtemp(join(root,'reuse-')),clips=input.sequence.tracks[1].clips;
+ clips.push({...clips[0],id:'second',at:24});
+ const report=await renderSequence({...input,output_dir,stream_draw:true,draw_concurrency:2});
+ assert.equal(report.frames,48);
+ assert.equal((await drawPNGs(output_dir)).length,26);
+});
+
+test('sequence image2pipe handles 1080p trimmed overlays on longer videos without pipe backpressure failures',{timeout:120000},async()=>{
+ const {root,resources}=await realFixture();
+ const output_dir=await mkdtemp(join(root,'overlay-1080p-'));
+ // 1080p noisy canvas produces >128 KiB PNGs (> Windows 64 KiB pipe buffer) so trim EOF + backpressure is genuinely exercised.
+ const source='import React from "react";import {useCurrentFrame} from "remotion";export default function Scene(){const f=useCurrentFrame();const boxes=[];for(let i=0;i<120;i++)boxes.push(<div key={i} style={{position:"absolute",left:(i*97+f*13)%1860,top:(i*53+f*7)%1020,width:60,height:60,background:`rgb(${(i*37+f*5)%255},${(i*71+f*11)%255},${(i*113+f*17)%255})`}}/>);return <div style={{position:"relative",width:1920,height:1080,background:"transparent"}}>{boxes}</div>;}';
+ const document={schema_version:1,canvas:{width:1920,height:1080,fps:{num:30,den:1}},duration_frames:60,
+  sources:[{id:'s',engine:'remotion',source}],nodes:[{id:'n',kind:'source',source_id:'s',from:0,duration:60}]};
+ const draw={id:'draw1080',kind:'video',name:'1080p-overlay',path:join(root,'draw1080.source'),sha256:'draw1080-v1',
+  metadata:{duration:2,streams:[{index:0,codec_type:'video'}]},draw_document:document};
+ const sequence={...seq(),width:1920,height:1080,tracks:[
+  {id:'base',kind:'video',clips:[{...clip('base'),duration:60,source_out:{value:96000,scale:48000}}]},
+  {id:'overlay',kind:'code',clips:[{...clip('short-draw'),resource_id:'draw1080',at:0,duration:12,source_in:{value:6,scale:30},source_out:{value:18,scale:30}}]},
+  {id:'tone',kind:'audio',clips:[{...clip('audio',2),duration:60,source_out:{value:96000,scale:48000}}]},
+ ]};
+ const report=await renderSequence({sequence,resources:[...resources,draw],output_dir,content_version:'overlay-1080p',stream_draw:true,draw_concurrency:2});
+ assert.equal(report.frames,60);
+ assert.equal((await drawPNGs(output_dir)).length,0);
+ assert.equal((await probeMedia(join(output_dir,'program.mp4'))).video.frames,60);
+});
+
+test('sequence image2pipe removes unfinished output on stream initialization failure',{timeout:30000},async()=>{
+ const {root,resources}=await realFixture(),input=streamFixture(resources);
+ const output_dir=await mkdtemp(join(root,'fail-'));
+ input.resources.at(-1).draw_document.schema_version=0;
+ await assert.rejects(renderSequence({...input,output_dir,stream_draw:true}),/Invalid DrawDocument/);
+ assert.deepEqual(await readdir(output_dir),[]);
 });
 
 test('trimmed drawing export keeps source time and dissolve pixels identical to the still graph',{timeout:120000},async()=>{
