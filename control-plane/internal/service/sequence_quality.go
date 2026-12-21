@@ -20,7 +20,7 @@ type NarrationSegment struct {
 }
 
 // AdvisoryQualityIssue is a deterministic, non-blocking editorial quality hint
-// (subtitle readability/overlap or un-ducked BGM masking voice).
+// (subtitle readability/overlap, shot pacing or un-ducked BGM masking voice).
 type AdvisoryQualityIssue struct {
 	Kind       string  `json:"kind"`
 	Severity   string  `json:"severity"`
@@ -230,7 +230,7 @@ func narrationClauseWeight(clause string) float64 {
 		switch {
 		case unicode.IsSpace(r):
 			continue
-		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+		case isCJKScript(r):
 			weight += 1.0
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			weight += 0.45
@@ -383,7 +383,7 @@ func subtitleReadingUnits(text string) float64 {
 	}
 	for _, r := range text {
 		switch {
-		case unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+		case isCJKScript(r):
 			flushWord()
 			cjk++
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
@@ -396,18 +396,59 @@ func subtitleReadingUnits(text string) float64 {
 	return float64(cjk) + float64(latinWords)*0.5
 }
 
-// analyzeSequenceEditorialQuality runs fast, deterministic subtitle readability
-// and voice/BGM balance checks on a sequence without spawning external processes.
+func isCJKScript(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r)
+}
+
+func subtitleLineDisplayUnits(line string) int {
+	units := 0
+	for _, r := range line {
+		switch {
+		case r == '\r' || r == '\u200D' || r == '\uFE0F' || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Mc, r):
+			continue
+		case (r >= 0xFF61 && r <= 0xFFDC) || (r >= 0xFFE8 && r <= 0xFFEE):
+			units++
+		case isCJKScript(r) || r == 0x30FC || (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF01 && r <= 0xFF60) || (r >= 0xFFE0 && r <= 0xFFE6):
+			units += 2
+		default:
+			units++
+		}
+	}
+	return units
+}
+
+func subtitleLineLimit(width, height int, portrait bool, fontSize float64) int {
+	limit, fraction := 36, 0.88
+	if portrait {
+		limit, fraction = 22, 0.84
+	}
+	if !finiteScriptTime(fontSize) || fontSize <= 0 {
+		fontSize = 36
+	}
+	if width > 0 && max(width, height) >= 640 {
+		usablePx := float64(width) * fraction
+		pxUnits := max(2, int(math.Floor(usablePx/fontSize*2)))
+		if pxUnits < limit {
+			limit = pxUnits
+		}
+	}
+	return limit
+}
+
+// analyzeSequenceEditorialQuality checks subtitle readability, shot pacing and
+// voice/BGM balance using only the sequence metadata.
 func analyzeSequenceEditorialQuality(seq project.Sequence, generatedIDs map[string]bool) []AdvisoryQualityIssue {
 	fps := sequenceFPSFloat(seq)
 	issues := []AdvisoryQualityIssue{}
 
 	type subEntry struct {
-		trackID string
-		clipID  string
-		text    string
-		start   float64
-		end     float64
+		trackID  string
+		clipID   string
+		text     string
+		fontSize float64
+		start    float64
+		end      float64
 	}
 	subsByTrack := map[string][]subEntry{}
 
@@ -420,35 +461,64 @@ func analyzeSequenceEditorialQuality(seq project.Sequence, generatedIDs map[stri
 				if clip.Duration <= 0 {
 					continue
 				}
-				text := strings.TrimSpace(clip.Text)
-				if text == "" {
+				if strings.TrimSpace(clip.Text) == "" {
 					continue
 				}
 				start := float64(clip.At) / fps
 				end := float64(clip.At+clip.Duration) / fps
 				subsByTrack[track.ID] = append(subsByTrack[track.ID], subEntry{
-					trackID: track.ID, clipID: clip.ID, text: text, start: start, end: end,
+					trackID: track.ID, clipID: clip.ID, text: clip.Text, fontSize: float64(clip.FontSize), start: start, end: end,
 				})
 			}
 		}
 		if track.Kind == "video" || track.Kind == "code" {
-			for _, clip := range track.Clips {
-				if clip.Duration <= 0 {
-					continue
+			// Sort indices only. The sequence snapshot shares its clip slices with the caller.
+			order := make([]int, 0, len(track.Clips))
+			for i := range track.Clips {
+				if track.Clips[i].Duration > 0 {
+					order = append(order, i)
+				}
+			}
+			sort.Slice(order, func(i, j int) bool {
+				a, b := order[i], order[j]
+				if track.Clips[a].At == track.Clips[b].At {
+					return a < b
+				}
+				return track.Clips[a].At < track.Clips[b].At
+			})
+			for _, index := range order {
+				clip := &track.Clips[index]
+				dur := float64(clip.Duration) / fps
+				fx := &clip.Effects
+				kind, suggestion := "", ""
+				switch {
+				case dur < 0.4:
+					kind = "shot_too_brief"
+					suggestion = "镜头短于 0.4 秒，请核对是刻意快切还是修剪残留的碎片。"
+				case track.Kind == "video" && dur > 10 && len(fx.ParameterKeyframes) == 0 &&
+					(fx.Scale == 0 || math.Abs(fx.Scale-1) < 1e-6) && fx.X == 0 && fx.Y == 0 && fx.Rotation == 0:
+					kind = "static_shot_too_long"
+					suggestion = "镜头超过 10 秒且未设置运镜参数。若原画面变化较少，建议切镜、叠加动效层或加入轻微推拉。"
+				}
+				if kind != "" {
+					issues = append(issues, AdvisoryQualityIssue{
+						Kind: kind, Severity: "info", TrackID: track.ID, ClipID: clip.ID,
+						Start: roundMillis(float64(clip.At) / fps), End: roundMillis(float64(clip.At+clip.Duration) / fps),
+						Suggestion: suggestion,
+					})
 				}
 				for _, cue := range clip.Effects.Subtitles {
 					if cue.Duration <= 0 {
 						continue
 					}
-					text := strings.TrimSpace(cue.Text)
-					if text == "" {
+					if strings.TrimSpace(cue.Text) == "" {
 						continue
 					}
 					start := float64(clip.At+cue.Frame) / fps
 					end := float64(clip.At+cue.Frame+cue.Duration) / fps
 					key := track.ID + ":" + clip.ID
 					subsByTrack[key] = append(subsByTrack[key], subEntry{
-						trackID: track.ID, clipID: clip.ID, text: text, start: start, end: end,
+						trackID: track.ID, clipID: clip.ID, text: cue.Text, fontSize: cue.SizePX, start: start, end: end,
 					})
 				}
 			}
@@ -461,6 +531,11 @@ func analyzeSequenceEditorialQuality(seq project.Sequence, generatedIDs map[stri
 	}
 	sort.Strings(trackKeys)
 
+	portrait := seq.Width > 0 && seq.Height > seq.Width
+	orientation := "横屏"
+	if portrait {
+		orientation = "竖屏"
+	}
 	for _, key := range trackKeys {
 		entries := subsByTrack[key]
 		sort.Slice(entries, func(i, j int) bool {
@@ -471,6 +546,27 @@ func analyzeSequenceEditorialQuality(seq project.Sequence, generatedIDs map[stri
 		})
 		prevMaxEnd := -1.0
 		for i, sub := range entries {
+			limit := subtitleLineLimit(seq.Width, seq.Height, portrait, sub.fontSize)
+			normalized := strings.ReplaceAll(strings.ReplaceAll(sub.text, "\r\n", "\n"), "\r", "\n")
+			normalized = strings.TrimRight(normalized, "\n")
+			lines := strings.Split(normalized, "\n")
+			for _, line := range lines {
+				if subtitleLineDisplayUnits(line) > limit {
+					issues = append(issues, AdvisoryQualityIssue{
+						Kind: "subtitle_line_too_long", Severity: "warning", TrackID: sub.trackID, ClipID: sub.clipID,
+						Start: roundMillis(sub.start), End: roundMillis(sub.end),
+						Suggestion: fmt.Sprintf("字幕单行超过%s安全区建议宽度（%d 单位），建议按语义断行或精简文字。", orientation, limit),
+					})
+					break
+				}
+			}
+			if len(lines) > 2 {
+				issues = append(issues, AdvisoryQualityIssue{
+					Kind: "subtitle_too_many_lines", Severity: "info", TrackID: sub.trackID, ClipID: sub.clipID,
+					Start: roundMillis(sub.start), End: roundMillis(sub.end),
+					Suggestion: "字幕超过 2 行，容易遮挡主体或挤压底部安全区，建议拆分显示。",
+				})
+			}
 			dur := sub.end - sub.start
 			if dur > 0 && dur < 0.5 {
 				issues = append(issues, AdvisoryQualityIssue{

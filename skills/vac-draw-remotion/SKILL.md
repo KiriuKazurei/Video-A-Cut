@@ -1,6 +1,9 @@
 # vac-draw-remotion
 
 Executable Remotion drawing Skill for VAC. Use strategy=draw; an empty current project is valid.
+
+Plan the visual hierarchy and rhythm before coding. Offset component entrances by frame, settle emphasis with spring and keep labels legible during subtle drift. Use a specified Shotcraft card when requested. Otherwise design original motion and consult templates only for specific structural references. Compare start, entrance peak, middle and exit frames with artifacts.get {ids:[...]}, then revise and preview again.
+
 Read vac/tool-contracts.md. Author one TSX module exporting a default React component. Imports are limited to react and remotion; use AbsoluteFill, Sequence, useCurrentFrame, useVideoConfig, interpolate and spring for frame-addressed motion.
 Use inline graphics and bound current-project image resources. Add external audio/video through the editing timeline. No remote imports, Node APIs, arbitrary paths, shell or installation commands.
 draw.save stores source/specification with the current project session/revision and an idempotency key; draw.check checks syntax/imports/specification; draw.render uses the installed official renderer and Chromium without downloading a browser or using a cloud fallback.
@@ -21,7 +24,7 @@ HyperFrames source uses <img src="vac-image:INSTANCE_ID"> and window.vacImages;
 Remotion's default component receives {images}, with images[INSTANCE_ID].src.
 Missing/removed/changed images fail explicitly; relink the resource and save the
 composition to refresh its dependency fingerprint. Preserve all instance IDs.
-Use draw.capabilities to inspect supported features, draw.shot to browse or read
+Use draw.capabilities to inspect supported features, draw.shot for selected
 Shotcraft cards, and draw.preview to inspect RGBA source frames before rendering
 an MP4. Editable source imports (source_mode=snapshot or follow) enter code tracks.
 Report long model phases with skill_runs.progress every 30-60s. For multi-engine

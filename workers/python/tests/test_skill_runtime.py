@@ -87,6 +87,23 @@ class SkillSamplingTests(unittest.TestCase):
         self.assertGreater(model.call_args.kwargs['timeout'],240)
         self.assertTrue(model.call_args.kwargs['stream'])
 
+    def test_motion_design_guide_only_for_drawing_or_code_targets(self):
+        guide = '独立的动效指南样本'
+        heading = '\nMotion design and animation craft guide:\n'
+        for run, expected in [({'strategy': 'draw'}, True),
+                              ({'strategy': 'edit', 'code_targets': [{'clip_id': 'clip'}]}, True),
+                              ({'strategy': 'edit'}, False),
+                              ({'strategy': 'edit', 'code_targets': []}, False)]:
+            request = {'history': [], 'run': {'goal': 'edit', **run}, 'media': [], 'tools': ['timeline.read'],
+                       'skill': {'content': 'adapter', 'resources': {'vac/motion-design.md': guide}},
+                       'provider': {'endpoint': 'local-fixture'}}
+            with self.subTest(run=run), mock.patch('vac_worker.skill_runtime.call_model') as model:
+                agent(request)
+                prompt = model.call_args.args[1]
+                self.assertEqual(prompt.count(heading + guide), int(expected))
+                self.assertEqual(prompt.count(guide), int(expected))
+                self.assertEqual(prompt.count(heading), int(expected))
+
     def test_builtin_agent_receives_typed_frame_context_and_current_tool_contract(self):
         reference = {'kind': 'source_marker', 'target_id': 'point', 'clip_id': 'instance',
                      'resource_id': 'media', 'name': '重名', 'source_time': {'value': 441, 'scale': 44100}}

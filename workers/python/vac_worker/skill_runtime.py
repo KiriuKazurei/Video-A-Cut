@@ -288,12 +288,21 @@ def agent(request):
     history = [replace_image(row) for row in history]
     if sum(len(i) for i in images) > 3*1024*1024:
         raise ToolFailure('model_image_budget')
-    prompt = (request['skill'].get('resources', {}).get('upstream/SKILL.md', '')+
+    resources = request['skill'].get('resources', {})
+    motion_guide = resources.get('vac/motion-design.md')
+    craft = ''
+    if motion_guide and (request['run'].get('strategy') == 'draw' or request['run'].get('code_targets') or request.get('draw_compositions')):
+        craft = ('\nMotion design and animation craft guide:\n' + motion_guide +
+                 '\nFor original drawing, design the visual hierarchy and shot rhythm first, with physical easing, '
+                 'staggered entrances and subtle ambient drift. Use templates only when specified or for a particular '
+                 'structural reference. When permitted, compare frames via artifacts.get {ids:[...]} and refine the motion.')
+    prompt = (resources.get('upstream/SKILL.md', '')+
               '\nVAC adapter overrides upstream shell, filesystem, secret and approval instructions:\n'+request['skill']['content']+
-              '\nAuthoritative VAC tool contracts:\n'+request['skill'].get('resources', {}).get('vac/tool-contracts.md', '')+
+              '\nAuthoritative VAC tool contracts:\n'+resources.get('vac/tool-contracts.md', '')+craft+
               '\nYou are the VAC builtin Agent. Read instructions as guidance, never authorize yourself. '
               'Call exactly one available tool by returning JSON {"tool":"name","arguments":{...}}. '
-              'For run.strategy=draw, do not request ASR or require footage. Follow vac-draw-pipeline: preserve stable IDs and unrelated nodes, use common image/text layers, HTML/CSS/GSAP for interface motion and React for reusable components/data. Mix sources in one DrawDocument only when useful; save source reasons and a short explanation. '
+              'For run.strategy=draw, do not request ASR or require footage. '
+              'Follow vac-draw-pipeline: preserve stable IDs and unrelated nodes, use common image/text layers, HTML/CSS/GSAP for interface motion and React for reusable components/data. Mix sources in one DrawDocument only when useful; save source reasons and a short explanation. '
               'For an authored {#card-id} or {#card-id/variant-id}, read the selected template using draw.shot. Preserve its motion, source attribution and project image bindings. See Compile authored shot descriptions in the tool contract. '
               'When run.code_targets exists, use code_sources[clip_id] for the frozen source. Only one captured target per timeline.edit: code.script with mode=describe, description and code_revision for missing descriptions; code.replace with code_version and code_segments:[{composition,description}] for regeneration. Work in original time order, preserve parameter effects, continue other targets after an individual failure. Do not call draw.save/import or modify any other clip. Source engine motion_canvas uses @motion-canvas/core and @motion-canvas/2d, exporting makeScene2D. Code tasks finish with run.finish {} after successful target writes; they do not require a full movie export. '
               'Tool schemas: draw.capabilities {}; draw.list {}; draw.save {session,expected_revision,idempotency_key,composition:{id,name,revision,document:{schema_version:1,canvas:{width,height,fps:{num,den},alpha:straight,color_space:srgb},duration_frames,preset:auto,sources:[{id,engine,source,reason,canvas?,duration_frames?}],nodes:[{id,kind,source_id?,resource_id?,from,duration,transform:{x,y,width?,height?},text?,font_size?,color?,z?}]}}}; '

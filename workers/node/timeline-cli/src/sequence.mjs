@@ -234,15 +234,76 @@ export function sequenceGraph(sequence, resources, {frame,window}={}) {
  return {args,filters,canvas,cues,frameLayers,frames:still?1:window?window.end-window.start:frames,duration:still?1/fps:window?(window.end-window.start)/fps:duration,rate,tracks};
 }
 
-async function subtitleFile(output, cues, sequence,scale=1) {
+export function subtitleLayoutForSequence(sequence, fontSize = 36, scale = 1) {
+ const { width, height } = sequence;
+ const safeScale = scale > 0 ? scale : 1;
+ const safeFont = fontSize > 0 ? fontSize : 36 * safeScale;
+ const portrait = height > width;
+ const marginH = Math.max(Math.round(40 * safeScale), Math.round(width * (portrait ? 0.08 : 0.06)));
+ const marginV = Math.max(Math.round(36 * safeScale), Math.round(height * (portrait ? 0.10 : 0.055)));
+ const outline = Number(Math.max(2 * safeScale, Math.min(6 * safeScale, safeFont * 0.06)).toFixed(2));
+ const shadow = Number(Math.max(safeScale, Math.min(4 * safeScale, safeFont * 0.03)).toFixed(2));
+ const usableWidth = Math.max(safeFont, width - marginH * 2);
+ const pixelUnits = Math.floor((usableWidth / Math.max(1, safeFont)) * 2);
+ const sourceLongEdge = Math.max(width, height) / safeScale;
+ const maxUnits = sourceLongEdge >= 640 ? Math.min(pixelUnits, portrait ? 24 : 38) : Math.max(18, pixelUnits);
+ return { marginH, marginV, outline, shadow, maxUnits, portrait };
+}
+
+function subtitleCharUnits(char) {
+ if (char === '\u200D' || char === '\uFE0F' || /\p{Mark}/u.test(char)) return 0;
+ if (/[\uFF61-\uFFDC\uFFE8-\uFFEE]/u.test(char)) return 1;
+ return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}\u3000-\u303F\u30FC\uFF01-\uFF60\uFFE0-\uFFE6]/u.test(char) ? 2 : 1;
+}
+
+export function wrapSequenceSubtitle(text, maxUnits) {
+ const lines = [];
+ for (const paragraph of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+  const chars = [...(lines.length ? paragraph.trimStart() : paragraph)];
+  let start = 0;
+  do {
+   let end = start, units = 0, boundary = start, boundaryUnits = 0, hasVisible = false;
+   while (end < chars.length) {
+    const char = chars[end], width = subtitleCharUnits(char);
+    if (units > 0 && units + width > maxUnits) break;
+    units += width;
+    end++;
+    if (!/\s/u.test(char)) hasVisible = true;
+    if (hasVisible && /[\s，。！？；：、,.!?;:]/u.test(char)) {
+     boundary = end;
+     boundaryUnits = units;
+    }
+   }
+   // Prefer a full line when the next character is itself a word separator.
+   if (end < chars.length && !/\s/u.test(chars[end]) && boundaryUnits * 2 >= units && boundary > start) {
+    end = boundary;
+   }
+   const line = chars.slice(start, end).join('');
+   lines.push(end < chars.length ? line.trimEnd() : line);
+   start = end;
+   while (start < chars.length && /\s/u.test(chars[start])) start++;
+  } while (start < chars.length);
+ }
+ return lines.join('\n');
+}
+
+async function subtitleFile(output, cues, sequence, scale = 1) {
  if (!cues.length) return undefined;
  const catalogue = await installedFonts(), fonts = catalogue.map(f=>f.family), defaultFont = ['Microsoft YaHei','Noto Sans CJK SC','Arial'].find(f=>fonts.includes(f)) || fonts[0];
  if (!defaultFont) throw Error('没有可用的本地字幕字体');
- let ass = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${sequence.width}\nPlayResY: ${sequence.height}\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n`;
- const records=[];
- for (const [i,c] of cues.entries()) {const font=c.font || defaultFont;if (!fonts.includes(font)) throw Error(`字体不可用：${font}`);records.push(...await resolveFonts([font]));ass += `Style: P${i},${font},${c.size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,${2*scale},0,2,${Math.round(40*scale)},${Math.round(40*scale)},${Math.round(36*scale)},1\n`;}
- ass+='\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n';
- cues.forEach((c,i)=>{ass+=`Dialogue: ${i},${assTime(Math.round(c.start*100))},${assTime(Math.round(c.end*100))},P${i},,0,0,0,,${assText(c.text)}\n`;});
+ let ass = `[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nPlayResX: ${sequence.width}\nPlayResY: ${sequence.height}\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n`;
+ const records = [], events = [];
+ for (const [i,c] of cues.entries()) {
+  const font = c.font || defaultFont;
+  if (!fonts.includes(font)) throw Error(`字体不可用：${font}`);
+  records.push(...await resolveFonts([font]));
+  const layout = subtitleLayoutForSequence(sequence, c.size, scale);
+  const { marginH, marginV, outline, shadow } = layout;
+  ass += `Style: P${i},${font},${c.size ?? 36},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,${outline},${shadow},2,${marginH},${marginH},${marginV},1\n`;
+  const text = assText(wrapSequenceSubtitle(c.text, layout.maxUnits));
+  events.push(`Dialogue: ${i},${assTime(Math.round(c.start*100))},${assTime(Math.round(c.end*100))},P${i},,0,0,0,,${text}\n`);
+ }
+ ass += '\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n' + events.join('');
  const path=join(output,'subtitles.ass');await writeFile(path,ass,'utf8');return {path,fonts:records.map(({family,sha256})=>({family,sha256}))};
 }
 

@@ -78,7 +78,7 @@
 
 | 名称 | arguments | 结果/限制 |
 |---|---|---|
-| `timeline.read` | `{sequence_id?,include_quality_hints?,include_audio_mix_hints?}` | 目标序列当前 TimelineView，无人工历史；可选附带确定性 `advisory_issues`（字幕过短/过长/过快/重叠与未避让 BGM 预警）和可直接喂给 `timeline.edit` 的 `audio_mix_hints`（标准 `gain_keyframes` 音乐避让建议） |
+| `timeline.read` | `{sequence_id?,include_quality_hints?,include_audio_mix_hints?}` | 目标序列当前 TimelineView，无人工历史；可选附带确定性 `advisory_issues`（字幕过短/过长/过快/重叠/单行超宽/超两行、闪切/静态长镜头节奏与未避让 BGM 预警）和可直接喂给 `timeline.edit` 的 `audio_mix_hints`（标准 `gain_keyframes` 音乐避让建议） |
 | `references.resolve` | `{references:[...]}` | 运行内引用解析；不同于公开入口，不带project_id |
 | `timeline.edit` | `{sequence_id,command:{session,expected_revision,idempotency_key,label,operations:[...]}}` | 原子事务；`expected_revision` 是序列revision，操作判别字段 `type` |
 | `draw.capabilities` | `{}` | 实际文档schema、引擎/版本、节点与未支持能力 |

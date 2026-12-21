@@ -38,6 +38,7 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 
 | 能力 | 维护位置与入口 | 本轮处置 |
 | --- | --- | --- |
+| 动态设计指南与剪辑质量 | Go `internal/skill/builtin_draw_test.go`、`service/skill_phase3_quality_test.go`，Python `tests/test_skill_runtime.py` | 覆盖三份指南字节一致性、执行包挂载、禁用标记、绘制与代码目标按需注入，以及横竖屏字幕行宽、字号、多行、内嵌字幕、短镜头与静态长镜头的边界和排除条件。模型桩只验证提示词。 |
 | 结构化交付与帧复核 | Go `service/skill_program_test.go`、`service/skill_phase1_delivery_test.go`、`mcpserver/skill_run_test.go`、Python `tests/test_skill_runtime.py` | 0.6.2 覆盖有无字幕时的正式导出、Agent 脱敏与桌面 SRT 路径、同版多时间点复核、批量严格互斥/限额/原子失败与内置 Agent 批量提图及 3 MiB 预算，以及真实 SDK 有序多图、非法批量与计数。复用原有 FFmpeg、Node、Python 和媒体夹具，验证状态见[计划](../docs/计划文档.md)。 |
 | 工程编辑版本与后台通知 | Go `service/tts_test.go`、`project_timeline_test.go`、`project_draw_test.go` | 设置 `VAC_TTS_TEST_PYTHON` 时，使用回环 WAV 夹具、Python 和 FFmpeg 验证试听完成后按旧读数复制及保存重开。纯 Go 用例覆盖任务通知后两个并发复制请求，内置 Agent 用例覆盖过期绘制写入。 |
 | AVP 运行快照跨版本兼容 | Go `service/project_workspace_test.go`、`store/store_test.go` | 在实际 SQLite 库追加有默认值的列，检查旧文件预检、打开、编辑、另存和重开，比较原文件字节与修改时间。另检查不兼容列集、错误行宽和未知快照版本。 |
@@ -45,7 +46,7 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 | 工程、代码轨与整数帧编辑 | `project/timeline_test.go`、`project/draw_test.go`；Go既有包 | 保留迁移/锁/波纹/引用/独立源码；在原时间线文件补新条任务归属回归。 |
 | 参数语法、工作台与颜色 | Go `project/timeline_test.go`、`scriptsyntax/parse_test.go`，前端 `script_workbench_test.mjs`、`gain_envelope_test.mjs` | 维护共享语法/时间/错误、布局保存与局部同步、缩放/透明度/定时字幕、切割回解析、补全与高亮；前端完整清单由package.json唯一维护。 |
 | 局部Agent与真实服务 | `service/project_draw_test.go`、`project_workspace_test.go`、`project_media_test.go`、`draw_environment_test.go` | 保留冲突/部分成功/撤销/只读迁移；扩展既有分段用例检查实际声音、跨迁移轨转场与描述缓存。 |
-| 三引擎、像素与混音 | `workers/node/timeline-cli/test/{draw,sequence,script-workbench}.test.mjs`；`-Suite timeline` | 保留引擎寻址、声音、缩放/透明度、CPU/GPU/终渲一致、字幕清除、段落字幕及主动透明质量检查。覆盖相邻帧签名、PNG 缓存命中与篡改、并发写失败清理、编码线程、容器/包/解码计数与真实 MP4 像素。 |
+| 三引擎、像素与混音 | `workers/node/timeline-cli/test/{draw,sequence,script-workbench}.test.mjs`；`-Suite timeline` | 保留引擎寻址、声音、缩放/透明度、CPU/GPU/终渲一致、字幕清除、段落字幕及主动透明质量检查。复用 FFmpeg 夹具对照竖屏预览与终渲 ASS、SRT 原文，检查横竖屏与小画布的安全边距、描边阴影、中英文断行及组合字符。覆盖相邻帧签名、PNG 缓存命中与篡改、并发写失败清理、编码线程、容器/包/解码计数与真实 MP4 像素。 |
 | Shotcraft 镜头卡 | Go `internal/shotcraft`、HTTP/MCP 和脚本语法套件、前端工作台与 `script_workbench_smoke.mjs`、Node `draw.test.mjs` | 覆盖内置目录和署名、全局导入/导出/移除、SQLite 重开、用户卡补全、真实 PNG 抽帧和 MCP 构图保存、可编辑源入轨及 AVP 重开。 |
 | Agent模型上下文与Worker | `workers/python/tests/`；`-Suite python` | 保留现有套件，模型桩与真实质量分开；本轮路径辅助函数随命名StorageRoot联动。 |
 | 桌面启动与预览缓存 | `script_workbench_smoke.mjs`、Go `TestShotcraftLibraryHTTP` 和 `TestSequenceCurrentFrame` | 复用现有夹具。覆盖启动时取消/更换选择、故障恢复后自动打开、模板像素与同 ID 内容失效、并发缩略图、EDL 复用与工程重开静帧。 |

@@ -1,5 +1,9 @@
 # 绘制与局部代码条
 
+## 动画表现力与原创构思
+
+先读[动态设计与动画编排](motion-design.md)，把叙事重音落到镜头节奏表，按唯一母题设计层次、缓动、错峰和停留微动。显式指定镜头卡时遵循指定内容，自由创作只在需要局部结构时查卡改写。
+
 ## 普通绘制任务
 
 用当前提供的 `vac-draw-pipeline` 或其他绘制执行包；`strategy:draw` 可在无视频素材的工程运行。先 `draw.capabilities`，再按实际能力设计；使用该包的资源索引读取引擎说明及工具合同，不要求用户先选引擎。
@@ -12,7 +16,7 @@
 
 1. `draw.list`、`sequences.get` 获取session、project_revision与已有构图。新构图使用稳定ID、revision:0；更新使用已存composition.revision。每次draw.save前重读project_revision，工具日志也可能推进它。
 2. `draw.save`保存源码/统一document，再 `draw.check`。统一文档用 `schema_version:1`、canvas `{width,height,fps:{num,den},alpha:"straight",color_space:"srgb"}`、duration_frames、sources和nodes；完整节点schema取实时capabilities，不凭空造字段。
-3. `draw.preview`抽查起点/运动中间/尾帧，再 `artifacts.get` 看实际像素。透明素材要检查alpha与合成效果。预览源帧不要求先生成MP4。
+3. 用 `draw.preview` 取起帧、入场高潮、运动中段和尾帧，用 `artifacts.get {ids:[...]}` 一次抽检焦点、遮挡与动作推进，有问题改源码再取帧。透明素材要检查alpha与合成效果。预览源帧不要求先生成MP4。
 4. 保留可编辑源码时 `draw.import source_mode:snapshot`（冻结源）或 `follow`（明确跟随构图）；进入代码轨，无需先渲电影。需要单一视频时 `draw.render` 后以 `rendered` 入视频轨；渲后MP4不能还原成图层。
 5. import前重读sequence.revision；`at`为序列帧。默认新建Agent轨组，也可指定兼容target_track_id。显式预留既有轨时，用timeline.edit锁住自己的目标轨 → 渲染/导入 → 显式解锁；不清用户锁。
 6. 用 `timeline.edit` 编排已入轨资源，最后结构化 `run.finish {sequence_revision,content_version}`。原生参数作用在时间线，源码不重复实现同一缩放/音量/位移。

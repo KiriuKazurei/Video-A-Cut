@@ -25,11 +25,11 @@ metadata:
 |---|---|
 | 说了什么、在哪个词或停顿处切 | 轻量口播，`lightweight / video-use / edit`。先核对词级转录依赖与授权。 |
 | 画面何时发生关键变化 | 画面摘要，`visual_heavy / vac-visual-summary / edit`。定向抽帧验证，转录可按需使用。 |
-| 需要创造标题、图表、UI 动效等新画面 | 绘制，`custom / vac-draw-pipeline / draw`。允许无源视频，按镜头选择源码引擎或镜头卡。 |
+| 需要创造标题、图表、UI 动效等新画面 | 绘制，`custom / vac-draw-pipeline / draw`。允许无源视频，先读[动态设计与动画编排](references/motion-design.md)，原创构思视觉母题与节奏，再选引擎并批量读帧自审。 |
 | 真实素材和生成画面共同叙事 | 用主素材对应的剪辑包取得证据，按段加入可编辑代码条，在同一序列完成。 |
 | 只调整现有时间线或选中的代码条 | 先读取目标实例，直接编辑；局部重新生成源码才捕获 `code_targets`。 |
 
-创建前读 [选路与交付](references/workflows.md) 和 [工具表](references/tools.md)。涉及源码读 [绘制与代码条](references/drawing.md)，写脚本读 [语法](references/script-syntax.md)。
+创建前读 [选路与交付](references/workflows.md) 和 [工具表](references/tools.md)。创作动画或混合镜头前读 [动态设计与动画编排](references/motion-design.md)，用 `artifacts.get {ids:[...]}` 对照关键帧调整动效。涉及源码读 [绘制与代码条](references/drawing.md)，写脚本读 [语法](references/script-syntax.md)。
 
 ## 每次任务的必要步骤
 

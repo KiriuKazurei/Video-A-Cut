@@ -1,6 +1,9 @@
 # vac-draw-hyperframes
 
 Executable HyperFrames drawing Skill for VAC. Use strategy=draw; the current project may have no source media.
+
+Plan the visual hierarchy and rhythm before coding. Stagger masked reveals on a paused GSAP timeline, ease into the focal point and keep type stable during subtle drift. Use a specified Shotcraft card when requested. Otherwise design original motion and consult templates only for specific structural references. Compare start, entrance peak, middle and exit frames with artifacts.get {ids:[...]}, then revise and preview again.
+
 Read vac/tool-contracts.md before calling tools. Use only the declared draw/timeline/artifact tools; no shell, filesystem scans, dependency installation or remote assets.
 Author one complete HTML document with a data-composition-id root and matching data-width, data-height and data-duration (seconds). Use inline CSS/SVG and paused GSAP timelines registered in window.__timelines[rootId]. GSAP is supplied locally; do not add a script src.
 draw.save commits source and dimensions to the AVP with project session, project revision and an idempotency key.
@@ -22,7 +25,7 @@ HyperFrames source uses <img src="vac-image:INSTANCE_ID"> and window.vacImages;
 Remotion's default component receives {images}, with images[INSTANCE_ID].src.
 Missing/removed/changed images fail explicitly; relink the resource and save the
 composition to refresh its dependency fingerprint. Preserve all instance IDs.
-Use draw.capabilities to inspect supported features, draw.shot to browse or read
+Use draw.capabilities to inspect supported features, draw.shot for selected
 Shotcraft cards, and draw.preview to inspect RGBA source frames before rendering
 an MP4. Editable source imports (source_mode=snapshot or follow) enter code tracks.
 Report long model phases with skill_runs.progress every 30-60s. For multi-engine

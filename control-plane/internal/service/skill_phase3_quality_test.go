@@ -138,6 +138,81 @@ func TestPhase3EditorialQualityDiagnosticsCoversSubtitlesNestedOverlapAndUnDucke
 	}
 }
 
+func TestEditorialQualitySubtitleTypographyAndShotPacing(t *testing.T) {
+	if got := subtitleLineDisplayUnits("中あア한ー，。ｶﾅA\u0301 \r"); got != 18 {
+		t.Fatalf("mixed subtitle display units = %d, want 18", got)
+	}
+	// Pixel budget must monotonically tighten for oversized fonts on real canvases and ignore tiny fixtures.
+	if subtitleLineLimit(640, 360, false, 0) != 31 || subtitleLineLimit(640, 360, false, 110) != 10 ||
+		subtitleLineLimit(640, 360, false, 120) != 9 || subtitleLineLimit(1080, 1920, true, 190) != 9 ||
+		subtitleLineLimit(640, 360, false, math.NaN()) != 31 || subtitleLineLimit(320, 180, false, 36) != 36 {
+		t.Fatal("incorrect default font size or pixel budget behavior")
+	}
+	const fourteen = "一二三四五六七八九十甲乙丙丁"
+	seq := project.Sequence{SequenceState: project.SequenceState{
+		FPS: project.Rate{Num: 30, Den: 1},
+		Tracks: []project.Track{
+			{ID: "sub", Kind: "subtitle", Clips: []project.Clip{
+				{ID: "width", Duration: 90, Text: fourteen},
+				{ID: "three", At: 90, Duration: 90, Text: "第一行\n第二行\n第三行"},
+				{ID: "two", At: 180, Duration: 90, Text: "第一行\r\n第二行\n"},
+				{ID: "big", At: 270, Duration: 120, Text: fourteen + "\n" + fourteen, FontSize: 144},
+			}},
+			{ID: "v", Kind: "video", Clips: []project.Clip{
+				{ID: "long", At: 30, Duration: 330, Effects: project.Effects{Scale: 1, Subtitles: []project.SubtitleCue{
+					{Frame: 30, Duration: 90, Text: fourteen, SizePX: 144},
+				}}},
+				{ID: "brief", Duration: 11},
+				{ID: "boundary", At: 11, Duration: 12},
+				{ID: "ten", At: 360, Duration: 300},
+				{ID: "zoom", At: 660, Duration: 330, Effects: project.Effects{Scale: 1, ParameterKeyframes: []project.ParameterKeyframe{
+					{Kind: "缩放", Duration: 330, Value: 1.04},
+				}}},
+				{ID: "default", At: 990, Duration: 330},
+				{ID: "offset", At: 1320, Duration: 330, Effects: project.Effects{X: 5}},
+				{ID: "empty", At: 1650},
+			}},
+			{ID: "c", Kind: "code", Clips: []project.Clip{
+				{ID: "animation", Duration: 330, Effects: project.Effects{Subtitles: []project.SubtitleCue{
+					{Duration: 90, Text: "甲\n乙\n丙"},
+				}}},
+				{ID: "flash", At: 330, Duration: 6},
+			}},
+			{ID: "hidden", Kind: "code", Hidden: true, Clips: []project.Clip{{ID: "invisible", Duration: 1}}},
+		},
+	}}
+	for _, portrait := range []bool{false, true} {
+		seq.Width, seq.Height = 1920, 1080
+		want := map[string]string{
+			"big/subtitle_line_too_long": "warning", "long/subtitle_line_too_long": "warning",
+			"three/subtitle_too_many_lines": "info", "animation/subtitle_too_many_lines": "info",
+			"brief/shot_too_brief": "info", "flash/shot_too_brief": "info",
+			"long/static_shot_too_long": "info", "default/static_shot_too_long": "info",
+		}
+		if portrait {
+			seq.Width, seq.Height = 1080, 1920
+			want["width/subtitle_line_too_long"] = "warning"
+		}
+		issues := analyzeSequenceEditorialQuality(seq, nil)
+		if len(issues) == 0 || issues[0].ClipID != "brief" || seq.Tracks[1].Clips[0].ID != "long" {
+			t.Fatalf("shots must be analyzed in time order without mutating the sequence: %+v", issues)
+		}
+		for _, issue := range issues {
+			key := issue.ClipID + "/" + issue.Kind
+			if severity, ok := want[key]; !ok || severity != issue.Severity {
+				t.Errorf("portrait=%t: unexpected or duplicate issue %+v", portrait, issue)
+			}
+			if key == "long/subtitle_line_too_long" && (issue.Start != 2 || issue.End != 5) {
+				t.Errorf("embedded cue lost its clip offset: %+v", issue)
+			}
+			delete(want, key)
+		}
+		if len(want) != 0 {
+			t.Errorf("portrait=%t: missing %v", portrait, want)
+		}
+	}
+}
+
 func TestPhase3DuckingEnvelopeMonotoneAcrossCloseVoiceGapsAndLockedTrackSkipped(t *testing.T) {
 	// Directly test close-gap voice intervals [2.0, 4.0] and [4.41, 6.5] (0.41s gap < fadeOut+fadeIn=0.8s)
 	// even if passed unmerged into buildDuckingGainKeyframes: gain inside BOTH voice intervals MUST stay <= -12 dB!

@@ -3,13 +3,67 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
-import { drawSourceFrameRange, sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform } from '../src/sequence.mjs';
+import { drawSourceFrameRange, sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform,
+ renderSequenceCaptionFrame, subtitleLayoutForSequence, wrapSequenceSubtitle } from '../src/sequence.mjs';
+import { srtDocument } from '../src/sequence-encode.mjs';
 import { probeMedia, runTool } from '../src/media.mjs';
 import { inspectBasicQuality, sequenceExpectations } from '../src/basic-quality.mjs';
 
 const effects = () => ({scale:1,x:0,y:0,crop_left:0,crop_right:0,crop_top:0,crop_bottom:0,fade_in:0,fade_out:0,transition:0,gain_db:0});
 const clip = (id,stream=0) => ({id,resource_id:'r',name:id,stream_index:stream,at:0,duration:24,source_in:{value:0,scale:48000},source_out:{value:38400,scale:48000},speed:1,effects:effects()});
 const seq = () => ({id:'s',width:320,height:180,fps:{num:30,den:1},sample_rate:48000,tracks:[],markers:[],groups:[]});
+
+test('sequence subtitle layout scales margins, stroke and display budgets with the canvas',()=>{
+ assert.deepEqual(subtitleLayoutForSequence({width:1920,height:1080}),
+  {marginH:115,marginV:59,outline:2.16,shadow:1.08,maxUnits:38,portrait:false});
+ assert.deepEqual(subtitleLayoutForSequence({width:1080,height:1920}),
+  {marginH:86,marginV:192,outline:2.16,shadow:1.08,maxUnits:24,portrait:true});
+ assert.deepEqual(subtitleLayoutForSequence(seq()),
+  {marginH:40,marginV:36,outline:2.16,shadow:1.08,maxUnits:18,portrait:false});
+ assert.deepEqual(subtitleLayoutForSequence({width:960,height:540},72,0.5),
+  {marginH:58,marginV:30,outline:3,shadow:2,maxUnits:23,portrait:false});
+ assert.deepEqual(subtitleLayoutForSequence({width:540,height:960},18,0.5),
+  {marginH:43,marginV:96,outline:1.08,shadow:0.54,maxUnits:24,portrait:true});
+});
+
+test('sequence subtitles prefer late word or punctuation breaks and preserve explicit lines',()=>{
+ for(const [text,units,expected] of [
+  ['测试字幕 Overlay',18,'测试字幕 Overlay'],
+  ['中文ABC中文',7,'中文ABC\n中文'],
+  ['画面，继续前进',10,'画面，\n继续前进'],
+  ['Hello VAC world',12,'Hello VAC\nworld'],
+  ['A,BCDEFGHI',8,'A,BCDEFG\nHI'],
+  ['段落一\r\n  第二行\n\n末行',8,'段落一\n第二行\n\n末行'],
+  ['Cafe\u0301你好',4,'Cafe\u0301\n你好'],
+  ['ＡＢｶﾅ',4,'ＡＢ\nｶﾅ'],
+  ['一二三四   五六',8,'一二三四\n五六'],
+  ['   hello',5,'   he\nllo'],
+  ['🎬✨中',4,'🎬✨\n中'],
+ ]) assert.equal(wrapSequenceSubtitle(text,units),expected);
+});
+
+test('portrait caption preview and movie write the same wrapped ASS without changing SRT text',{timeout:120000},async()=>{
+ const {root,resources}=await realFixture();
+ const text='一二三四五六七八九十甲乙丙丁';
+ const s={...seq(),width:1080,height:1920};
+ const short=id=>({...clip(id),duration:6,source_out:{value:9600,scale:48000}});
+ s.tracks=[{id:'v',kind:'video',clips:[short('video')]},
+  {id:'sub',kind:'subtitle',clips:[{...short('caption'),text,font_size:36}]}];
+ const {cues}=sequenceGraph(s,resources,{frame:0});
+ const preview=join(root,'portrait-caption'),movie=join(root,'portrait-movie'),segment=join(root,'portrait-segment-ass');
+ await renderSequenceCaptionFrame({sequence:s,cues,frame:0,output_dir:preview});
+ assert.equal(cues[0].text,text);
+ assert.ok(srtDocument(cues).includes(text));
+ await renderSequence({sequence:s,resources,output_dir:movie,content_version:'portrait'});
+ await renderSequence({sequence:s,resources,output_dir:segment,content_version:'portrait-seg',window:{start:0,end:6},preview:true});
+ const ass=await readFile(join(movie,'subtitles.ass'),'utf8');
+ assert.equal(await readFile(join(preview,'subtitles.ass'),'utf8'),ass);
+ assert.match(ass,/^WrapStyle: 0$/m);
+ assert.match(ass,/^ScaledBorderAndShadow: yes$/m);
+ assert.match(ass,/^Style: P0,.*?,2\.16,1\.08,2,86,86,192,1$/m);
+ assert.match(ass,/^Dialogue: .*一二三四五六七八九十甲乙\\N丙丁$/m);
+ assert.match(await readFile(join(segment,'subtitles.ass'),'utf8'),/^Dialogue: .*一二三四五六七八九十甲乙\\N丙丁$/m);
+});
 
 test('code tracks compose pixels and parameter animation using video streams',()=>{
  const s=seq();s.tracks=[{id:'code',kind:'code',clips:[{...clip('c'),effects:{...effects(),parameter_keyframes:[{kind:'移动',frame:0,duration:12,x:100,y:0},{kind:'旋转',frame:0,duration:12,value:90}]}}]}];

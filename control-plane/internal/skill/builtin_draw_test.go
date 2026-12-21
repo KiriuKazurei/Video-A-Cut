@@ -59,6 +59,8 @@ func TestDrawBuiltinsAreExecutableLocalStrategies(t *testing.T) {
 		assertNoShell(t, id, p.Content)
 	}
 	assertNoShell(t, "video-use", video.Content)
+	assertNoShell(t, "vac-visual-summary", byID["vac-visual-summary"].Content)
+	assertNoShell(t, "vac/tool-contracts.md", ToolContracts)
 
 	// Verify disk distribution symmetry for non-draw builtin packages and tool contracts.
 	for _, id := range []string{"video-use", "vac-visual-summary", "vac-script-syntax"} {
@@ -93,6 +95,33 @@ func TestDrawBuiltinsAreExecutableLocalStrategies(t *testing.T) {
 	}
 }
 
+func TestMotionDesignGuideMatchesAllDistributions(t *testing.T) {
+	disk, err := os.ReadFile(filepath.Join("..", "..", "..", "skills", "vac-video-edit", "references", "motion-design.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	norm := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+	if strings.TrimSpace(MotionDesignGuide) == "" || norm(MotionDesignGuide) != norm(string(disk)) ||
+		norm(MotionDesignGuide) != norm(operatorSkill().Resources["references/motion-design.md"]) {
+		t.Fatal("motion design guide missing or differs between builtin and operator distributions")
+	}
+	assertNoShell(t, "vac/motion-design.md", MotionDesignGuide)
+	packages := map[string]Package{}
+	for _, p := range Builtins() {
+		packages[p.ID] = p
+	}
+	ids := []string{"video-use", "vac-visual-summary"}
+	for _, p := range drawSkills() {
+		ids = append(ids, p.ID)
+	}
+	for _, id := range ids {
+		p := packages[id]
+		if p.Resources["vac/motion-design.md"] != MotionDesignGuide || !strings.Contains(p.Content, "vac/motion-design.md") {
+			t.Errorf("%s missing motion design resource or prompt reference", id)
+		}
+	}
+}
+
 func TestOperatorSkillMatchesClientDistribution(t *testing.T) {
 	guide := operatorSkill()
 	if len(guide.Flows) != 0 || len(guide.Tools) != 0 || guide.Runtime != "instructions_only" {
@@ -109,6 +138,7 @@ func TestOperatorSkillMatchesClientDistribution(t *testing.T) {
 	}
 	for name, content := range files {
 		raw, err := os.ReadFile(filepath.Join(root, name))
+		assertNoShell(t, name, content)
 		if err != nil || strings.ReplaceAll(string(raw), "\r\n", "\n") != strings.ReplaceAll(content, "\r\n", "\n") {
 			t.Fatalf("embedded guide differs from %s: %v", name, err)
 		}

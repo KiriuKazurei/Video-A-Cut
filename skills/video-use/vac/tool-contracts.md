@@ -96,7 +96,7 @@ Read the returned generated track ID before a subsequent clip.insert.
 
 | Name | arguments | result and gates |
 |---|---|---|
-| timeline.read | {sequence_id?,include_quality_hints?,include_audio_mix_hints?} (defaults to run.sequence_id) | Current sequence, session, revision, content_version; human history omitted. Optional include_quality_hints returns deterministic advisory_issues (subtitle readability/overlap and un-ducked BGM masking voice); optional include_audio_mix_hints returns ready-to-apply clip.update gain_keyframes suggestions for BGM ducking. |
+| timeline.read | {sequence_id?,include_quality_hints?,include_audio_mix_hints?} (defaults to run.sequence_id) | Current sequence, session, revision, content_version; human history omitted. Optional include_quality_hints returns deterministic advisory_issues (subtitle readability/overlap, line width/multi-line safety, brief/static shot pacing and un-ducked BGM masking voice); optional include_audio_mix_hints returns ready-to-apply clip.update gain_keyframes suggestions for BGM ducking. |
 | references.resolve | {references:[{kind,target_id,resource_id?,sequence_id?,clip_id?,name,id,start,end,unresolved:false}]} | Typed frame/source anchors. A point is one legal frame, never a zero-length clip and never requires an out point. |
 | timeline.edit | {sequence_id,command:{session,expected_revision,idempotency_key,label,operations:[...]}} | Atomic current-project edits on run.sequence_id only. Operations: track.add/update/remove, clip.insert/move/trim/split/update/link/unlink/delete/paste, marker.add/update/remove, gap.insert/close, sequence.rename, scope.set. history.undo/redo stay human-only. Lock/type/source failures roll back the whole command. Source identity is Agent and cannot be supplied as a human actor. |
 | media.list | {} | Array of {id,asset_id,name,in,out,sha256}, no disk paths. |
@@ -229,7 +229,7 @@ Keep template previews and generated frames free of unsolicited credits, waterma
 
 An authored paragraph or code clip can use `{#card-id}` or `{#card-id/variant-id}`. This selects the exact template. `{@name}` still binds project resources or markers. Keep the authored description and stable template ID when saving or regenerating.
 
-1. Read the selected card with draw.shot. For prose without a card, extract what appears, what moves, when it moves, and which inputs are needed. Search by that intent before choosing a recipe.
+1. Read the selected card with draw.shot. For prose without a card, extract what appears, what moves, when it moves, and which inputs are needed. Design the visual motif and timing first. Consult a card only for a specific structure you intend to adapt.
 2. For the preset unchanged, use draw.save {session,expected_revision,idempotency_key,shot_card,composition:{id?,name?,revision?,images?}} in the unified or Remotion Skill. The service resolves the pinned source and native 1920×1080 / 30 fps timebase. Supply every returned image alias as a current-project composition.images binding in source mode, retaining the alias as its ID.
 3. For prose customization or a local code replacement, adapt the returned source into a complete VAC composition. Preserve the original motion and author notice. Change copy, data, bindings and timing to match the authored script. Keep timeline effects, subtitles and audio in their existing timeline contracts. Use deterministic frames and current-project image IDs. Use draw.check, actual frame previews and the existing editable source import or code.replace path.
 
