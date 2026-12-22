@@ -64,9 +64,25 @@ func (s *Service) CloseSequenceFrame(projectID, session, sequenceID string) erro
 	return s.closePreviewProcess("sequence:" + session + ":" + sequenceID)
 }
 
-func (s *Service) sequencePreviewRequest(ctx context.Context, sequenceID string, view TimelineView, payload map[string]any) ([]byte, error) {
+func sequenceSourcesUseDrawing(sources []sequenceSource) bool {
+	for _, r := range sources {
+		if r.Draw != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) sequencePreviewRequest(ctx context.Context, sequenceID string, view TimelineView, sources []sequenceSource, payload map[string]any) ([]byte, error) {
 	var result []byte
-	p, err := s.startPreviewProcess("sequence:"+view.Session+":"+sequenceID, drawingEnvironmentVersion(), "sequence-preview.mjs")
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	environment := ""
+	if sequenceSourcesUseDrawing(sources) {
+		environment = drawingEnvironmentVersion()
+	}
+	p, err := s.startPreviewProcess("sequence:"+view.Session+":"+sequenceID, environment, "sequence-preview.mjs")
 	if err != nil {
 		return result, err
 	}
@@ -124,7 +140,7 @@ func (s *Service) sequencePreviewRequest(ctx context.Context, sequenceID string,
 
 func (s *Service) persistentSequenceFrame(ctx context.Context, projectID, sequenceID string, view TimelineView, sources []sequenceSource, frame int64) (SequenceFramePreview, error) {
 	var result SequenceFramePreview
-	raw, err := s.sequencePreviewRequest(ctx, sequenceID, view, map[string]any{"session": view.Session, "sequence": view.Sequence, "resources": sources, "frame": frame, "content_version": view.ContentVersion})
+	raw, err := s.sequencePreviewRequest(ctx, sequenceID, view, sources, map[string]any{"session": view.Session, "sequence": view.Sequence, "resources": sources, "frame": frame, "content_version": view.ContentVersion})
 	if err != nil {
 		return result, err
 	}
@@ -177,8 +193,8 @@ func (s *Service) CreateSequenceFrame(ctx context.Context, projectID, sequenceID
 		still.Frame == req.Frame && still.ContentVersion == view.ContentVersion &&
 		strings.HasPrefix(still.Image, "data:image/png;base64,")
 	if cachedStill {
-		result = SequenceFramePreview{ContentVersion: still.ContentVersion, Frame: still.Frame, Image: still.Image,
-			Diagnostics: map[string]any{"backend": "cached-still"}}
+		return SequenceFramePreview{ContentVersion: still.ContentVersion, Frame: still.Frame, Image: still.Image,
+			Diagnostics: map[string]any{"backend": "cached-still"}}, nil
 	}
 	output := ""
 	// Reopening an already rendered composition must not recompile its drawing
@@ -186,12 +202,13 @@ func (s *Service) CreateSequenceFrame(ctx context.Context, projectID, sequenceID
 	cachedDir := s.sequencePreviewDir(projectID, sequenceID, view.ContentVersion)
 	var cached SequencePreview
 	cachedMovie := false
-	if !cachedStill {
-		metadata, cacheErr := os.ReadFile(filepath.Join(cachedDir, "program.json"))
-		if cacheErr == nil && json.Unmarshal(metadata, &cached) == nil && cached.ContentVersion == view.ContentVersion {
-			digest, digestErr := sequenceFileDigest(filepath.Join(cachedDir, "program.mp4"))
-			cachedMovie = digestErr == nil && digest == cached.SHA256
+	metadata, cacheErr := os.ReadFile(filepath.Join(cachedDir, "program.json"))
+	if cacheErr == nil && json.Unmarshal(metadata, &cached) == nil && cached.ContentVersion == view.ContentVersion {
+		digest, digestErr := s.cachedFileSHA256(ctx, filepath.Join(cachedDir, "program.mp4"))
+		if digestErr != nil && ctx.Err() != nil {
+			return result, ctx.Err()
 		}
+		cachedMovie = digestErr == nil && digest == cached.SHA256
 	}
 	if cachedMovie {
 		parent := filepath.Join(s.workspace.root, "sequence-frames")
@@ -209,7 +226,7 @@ func (s *Service) CreateSequenceFrame(ctx context.Context, projectID, sequenceID
 		if err = cmd.Run(); err != nil {
 			return result, err
 		}
-	} else if !cachedStill {
+	} else {
 		result, err = s.persistentSequenceFrame(ctx, projectID, sequenceID, view, sources, req.Frame)
 		if err != nil {
 			return result, err
@@ -232,7 +249,7 @@ func (s *Service) CreateSequenceFrame(ctx context.Context, projectID, sequenceID
 		}
 		result = SequenceFramePreview{ContentVersion: view.ContentVersion, Frame: req.Frame, Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw), Diagnostics: map[string]any{"backend": "cached-movie"}}
 	}
-	if stillPath != "" && !cachedStill && ctx.Err() == nil {
+	if stillPath != "" && ctx.Err() == nil {
 		if raw, err := json.Marshal(SequenceFramePreview{
 			ContentVersion: result.ContentVersion, Frame: result.Frame, Image: result.Image,
 		}); err == nil {
@@ -331,7 +348,7 @@ func (s *Service) sequenceSources(ctx context.Context, projectID string, seq pro
 			if e != nil {
 				return nil, e
 			}
-			sha, e = sequenceFileDigest(path)
+			sha, e = s.cachedFileSHA256(ctx, path)
 			if e != nil {
 				return nil, e
 			}
@@ -406,7 +423,10 @@ func (s *Service) CreateSequencePreview(ctx context.Context, projectID, sequence
 	}
 	validCache := e == nil && report.ContentVersion == view.ContentVersion
 	if validCache {
-		digest, err := sequenceFileDigest(filepath.Join(output, "program.mp4"))
+		digest, err := s.cachedFileSHA256(ctx, filepath.Join(output, "program.mp4"))
+		if err != nil && ctx.Err() != nil {
+			return report, ctx.Err()
+		}
 		validCache = err == nil && digest == report.SHA256
 	}
 	if !validCache {
@@ -504,7 +524,7 @@ func (s *Service) ExportSequence(ctx context.Context, projectID, sequenceID stri
 	if current.Session != req.Session || current.ContentVersion != req.ContentVersion {
 		return report, model.ErrConflict
 	}
-	digest, err := sequenceFileDigest(path)
+	digest, err := s.cachedFileSHA256(ctx, path)
 	if err != nil {
 		return report, err
 	}
@@ -528,20 +548,35 @@ func (s *Service) ResourceWaveform(ctx context.Context, projectID, id string, st
 		return nil, model.ErrArgument
 	}
 	output := filepath.Join(s.workspace.root, "previews", r.Source.SHA256+"-audio-"+strconv.Itoa(stream)+".json")
-	if raw, e := os.ReadFile(output); e == nil {
+	for {
+		if raw, e := os.ReadFile(output); e == nil && json.Valid(raw) {
+			return raw, nil
+		}
+		release, err := s.acquireScript("waveform:" + output)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(30 * time.Millisecond):
+				continue
+			}
+		}
+		defer release()
+		if raw, e := os.ReadFile(output); e == nil && json.Valid(raw) {
+			return raw, nil
+		}
+		raw, err := s.scriptProcess(ctx, true, "waveform", map[string]any{"path": r.Source.OriginalPath, "stream_index": stream, "duration": r.Metadata["duration"]})
+		if err != nil {
+			return nil, err
+		}
+		if err = os.MkdirAll(filepath.Dir(output), 0700); err != nil {
+			return nil, err
+		}
+		if err = project.WriteBytesAtomic(output, raw); err != nil {
+			return nil, err
+		}
 		return raw, nil
 	}
-	raw, err := s.scriptProcess(ctx, true, "waveform", map[string]any{"path": r.Source.OriginalPath, "stream_index": stream, "duration": r.Metadata["duration"]})
-	if err != nil {
-		return nil, err
-	}
-	if err = os.MkdirAll(filepath.Dir(output), 0700); err != nil {
-		return nil, err
-	}
-	if err = project.WriteAtomic(output, json.RawMessage(raw)); err != nil {
-		return nil, err
-	}
-	return raw, nil
 }
 
 // loudnessCacheVersion is part of the cache key; bump it when the worker's

@@ -45,14 +45,16 @@ type SequenceRequest struct {
 	Name             string `json:"name"`
 }
 
-func timelineView(doc *project.AvpDocument, seq project.Sequence, session string, revision uint64) TimelineView {
-	rawCopy, _ := json.Marshal(seq)
-	_ = json.Unmarshal(rawCopy, &seq)
-	history := []TimelineHistory{}
+func timelineViewParts(doc *project.AvpDocument, seq project.Sequence, session string, revision uint64) (TimelineView, project.SequenceState, map[string]string, bool) {
+	history := make([]TimelineHistory, 0, len(seq.History))
 	for i, h := range seq.History {
 		history = append(history, TimelineHistory{h.ID, h.Label, h.Actor, i < seq.HistoryCursor})
 	}
 	seq.History = nil
+	rawCopy, _ := json.Marshal(seq)
+	var cloned project.Sequence
+	_ = json.Unmarshal(rawCopy, &cloned)
+	seq = cloned
 	for i := range seq.Tracks {
 		for j := range seq.Tracks[i].Clips {
 			c := &seq.Tracks[i].Clips[j]
@@ -63,15 +65,22 @@ func timelineView(doc *project.AvpDocument, seq project.Sequence, session string
 			}
 		}
 	}
+	state, sources, usesDrawing := sequenceContentInputs(doc, seq)
 	return TimelineView{
 		Session:         session,
 		ProjectRevision: revision,
 		Sequence:        seq,
 		History:         history,
-		ContentVersion:  sequenceContentVersion(doc, seq),
-	}
+	}, state, sources, usesDrawing
 }
-func sequenceContentVersion(doc *project.AvpDocument, seq project.Sequence) string {
+
+func timelineView(doc *project.AvpDocument, seq project.Sequence, session string, revision uint64) TimelineView {
+	view, state, sources, usesDrawing := timelineViewParts(doc, seq, session, revision)
+	view.ContentVersion = finalizeSequenceContentVersion(state, sources, usesDrawing)
+	return view
+}
+
+func sequenceContentInputs(doc *project.AvpDocument, seq project.Sequence) (project.SequenceState, map[string]string, bool) {
 	// UI state, marker labels and undo history do not change picture or sound.
 	selected := seq.SequenceState
 	selected.Tracks = slices.DeleteFunc(sequenceTracks(seq), func(t project.Track) bool { return len(t.Clips) == 0 })
@@ -112,12 +121,21 @@ func sequenceContentVersion(doc *project.AvpDocument, seq project.Sequence) stri
 			}
 		}
 	}
+	return state, sources, usesDrawing
+}
+
+func finalizeSequenceContentVersion(state project.SequenceState, sources map[string]string, usesDrawing bool) string {
 	if usesDrawing {
 		return skillHash(map[string]any{"state": state, "sources": sources, "compositor": "sequence-integer-pts-v2", "drawing_environment": drawingEnvironmentVersion()})
 	}
 	// Integer-frame placement fixes effect-boundary rounding. Do not reuse a
 	// movie produced by the previous compositor for the new current-frame view.
 	return skillHash(map[string]any{"state": state, "sources": sources, "compositor": "sequence-integer-pts-v2"})
+}
+
+func sequenceContentVersion(doc *project.AvpDocument, seq project.Sequence) string {
+	state, sources, usesDrawing := sequenceContentInputs(doc, seq)
+	return finalizeSequenceContentVersion(state, sources, usesDrawing)
 }
 func sequenceIndex(d *project.AvpDocument, id string) int {
 	return slices.IndexFunc(d.Sequences, func(s project.Sequence) bool { return s.ID == id })
@@ -129,19 +147,19 @@ func (s *Service) Timeline(ctx context.Context, projectID, sequenceID string) (T
 		return TimelineView{}, model.ErrInvalidState
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.document == nil || w.document.Project.ID != projectID {
+		w.mu.Unlock()
 		return TimelineView{}, model.ErrNotFound
 	}
 	i := sequenceIndex(w.document, sequenceID)
 	if i < 0 {
+		w.mu.Unlock()
 		return TimelineView{}, model.ErrNotFound
 	}
-	view := timelineView(w.document, w.document.Sequences[i], w.session, w.revision)
-	raw, _ := json.Marshal(view)
-	var copy TimelineView
-	_ = json.Unmarshal(raw, &copy)
-	return copy, nil
+	view, state, sources, usesDrawing := timelineViewParts(w.document, w.document.Sequences[i], w.session, w.revision)
+	w.mu.Unlock()
+	view.ContentVersion = finalizeSequenceContentVersion(state, sources, usesDrawing)
+	return view, nil
 }
 func (s *Service) ReferenceDirectory(projectID, sequenceID string) ([]project.ReferenceCandidate, error) {
 	w := s.workspace
@@ -323,9 +341,6 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 		return TimelineView{}, err
 	}
 	defer w.op.Unlock()
-	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > 128 || len(req.Operations) == 0 || len(req.Operations) > 512 {
-		return TimelineView{}, model.ErrArgument
-	}
 	w.mu.Lock()
 	if w.document == nil || w.document.Project.ID != projectID || req.Session != w.session {
 		w.mu.Unlock()
@@ -359,22 +374,25 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 		metadataOnly = metadataOnly && op.Type == "code.job"
 	}
 	if metadataOnly {
+		w.mu.Unlock()
 		seq := &draft.Sequences[index]
 		for _, op := range req.Operations {
 			if err := seq.Apply(draft, op, project.Origin{Actor: actor}); err != nil {
-				w.mu.Unlock()
 				return TimelineView{}, fmt.Errorf("%v: %w", err, model.ErrArgument)
 			}
 		}
+		view := timelineView(draft, *seq, "", 0)
+		w.mu.Lock()
 		w.document = draft
 		w.markDirty()
-		view := timelineView(draft, *seq, w.session, w.revision)
+		view.Session = w.session
+		view.ProjectRevision = w.revision
 		if w.timelineReceipts == nil {
 			w.timelineReceipts = map[string]timelineReceipt{}
 		}
 		w.timelineReceipts[key] = timelineReceipt{hash, view}
 		w.mu.Unlock()
-		s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": sequenceID, "revision": seq.Revision})
+		s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": sequenceID, "revision": view.Sequence.Revision})
 		return view, nil
 	}
 	w.mu.Unlock()
@@ -383,7 +401,8 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 	}
 	seq := &draft.Sequences[index]
 	before := seq.Snapshot(draft)
-	if len(req.Operations) == 1 && (req.Operations[0].Type == "history.undo" || req.Operations[0].Type == "history.redo") {
+	isHistoryOp := len(req.Operations) == 1 && (req.Operations[0].Type == "history.undo" || req.Operations[0].Type == "history.redo")
+	if isHistoryOp {
 		undo := req.Operations[0].Type == "history.undo"
 		cursor := seq.HistoryCursor
 		if undo {
@@ -469,9 +488,11 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 				}
 			}
 		}
-		if err := draft.Validate(); err != nil {
-			return TimelineView{}, fmt.Errorf("%v: %w", err, model.ErrArgument)
-		}
+	}
+	if err := draft.Validate(); err != nil {
+		return TimelineView{}, fmt.Errorf("%v: %w", err, model.ErrArgument)
+	}
+	if !isHistoryOp {
 		label := strings.TrimSpace(req.Label)
 		if label == "" {
 			label = req.Operations[0].Type
@@ -482,25 +503,24 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 		}
 		seq.HistoryCursor = len(seq.History)
 	}
-	if err := draft.Validate(); err != nil {
-		return TimelineView{}, fmt.Errorf("%v: %w", err, model.ErrArgument)
-	}
 	if err := s.syncTimelineScripts(ctx, draft); err != nil {
 		return TimelineView{}, err
 	}
 	seq.Revision++
+	view := timelineView(draft, draft.Sequences[index], "", 0)
 	w.mu.Lock()
 	w.document = draft
 	w.revision++
 	w.markDirty()
 	draft.Project.UpdatedAt = s.autoNow()
-	view := timelineView(cloneProject(draft), draft.Sequences[index], w.session, w.revision)
+	view.Session = w.session
+	view.ProjectRevision = w.revision
 	if w.timelineReceipts == nil {
 		w.timelineReceipts = map[string]timelineReceipt{}
 	}
 	w.timelineReceipts[key] = timelineReceipt{hash, view}
 	w.mu.Unlock()
-	s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": sequenceID, "revision": seq.Revision, "content_version": view.ContentVersion})
+	s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": sequenceID, "revision": view.Sequence.Revision, "content_version": view.ContentVersion})
 	for _, op := range req.Operations {
 		if op.Type == "clip.insert" || op.Type == "clip.paste" || op.Type == "clip.split" || op.Type == "gap.insert" || op.Type == "clip.move" {
 			s.scheduleCodeDescriptions(projectID, sequenceID)

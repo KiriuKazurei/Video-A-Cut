@@ -281,14 +281,20 @@ func (s *Service) finishSequenceEdit(ctx context.Context, run *skill.Run, snap h
 		if remainingSec < 0 {
 			remainingSec = 0
 		}
-		if minSec > 0 && remainingSec < minSec*3 && !s.sequenceExportCacheReady(run.ProjectID, run.SequenceID, view, spec) {
-			if remainingSec < minSec {
-				if minSec > int64(skillSecondCap) {
-					return nil, fmt.Errorf("剩余任务时间预算不足以完成该规格显式导出（剩余 %ds，保守估算超过单任务 %ds 上限）；请降低导出分辨率、改用 H.264 或使用当前节目预设: %w", remainingSec, skillSecondCap, errExportBudget)
-				}
-				return nil, fmt.Errorf("剩余任务时间预算不足以完成显式导出（剩余 %ds，保守估算至少需要 %ds）；请降低导出分辨率、改用 H.264、使用当前节目预设，或在建任务时提高 max_seconds: %w", remainingSec, minSec, errExportBudget)
+		if minSec > 0 && remainingSec < minSec*3 {
+			cacheReady, cacheErr := s.sequenceExportCacheReady(ctx, run.ProjectID, run.SequenceID, view, spec)
+			if cacheErr != nil {
+				return nil, cacheErr
 			}
-			budgetWarning = fmt.Sprintf("显式导出剩余时间预算偏紧（剩余 %ds，保守估算 %ds）", remainingSec, minSec)
+			if !cacheReady {
+				if remainingSec < minSec {
+					if minSec > int64(skillSecondCap) {
+						return nil, fmt.Errorf("剩余任务时间预算不足以完成该规格显式导出（剩余 %ds，保守估算超过单任务 %ds 上限）；请降低导出分辨率、改用 H.264 或使用当前节目预设: %w", remainingSec, skillSecondCap, errExportBudget)
+					}
+					return nil, fmt.Errorf("剩余任务时间预算不足以完成显式导出（剩余 %ds，保守估算至少需要 %ds）；请降低导出分辨率、改用 H.264、使用当前节目预设，或在建任务时提高 max_seconds: %w", remainingSec, minSec, errExportBudget)
+				}
+				budgetWarning = fmt.Sprintf("显式导出剩余时间预算偏紧（剩余 %ds，保守估算 %ds）", remainingSec, minSec)
+			}
 		}
 		report, path, err := s.renderSequenceExport(ctx, run.ProjectID, run.SequenceID, view, spec)
 		if err != nil {

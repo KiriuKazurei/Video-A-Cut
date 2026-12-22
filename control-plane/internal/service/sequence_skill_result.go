@@ -73,27 +73,27 @@ func (s *Service) importSequenceSkillResult(ctx context.Context, projectID, sequ
 	// Receipts are outside the undo snapshot. Reopening a project must not
 	// silently undo the user's removal of an automatically imported result.
 	if automatic && draft.Sequences[index].ImportedResults[groupID] {
-		view := timelineView(draft, draft.Sequences[index], w.session, w.revision)
+		session, revision := w.session, w.revision
 		w.mu.Unlock()
-		return view, nil
+		return timelineView(draft, draft.Sequences[index], session, revision), nil
 	}
 	key := "skill-result:" + sequenceID + ":" + req.IdempotencyKey
 	hash := skillHash(req)
 	if !automatic {
 		if receipt, ok := w.timelineReceipts[key]; ok {
-			view := timelineView(draft, draft.Sequences[index], w.session, w.revision)
+			session, revision := w.session, w.revision
 			w.mu.Unlock()
 			if receipt.Hash != hash {
 				return TimelineView{}, model.ErrConflict
 			}
-			return view, nil
+			return timelineView(draft, draft.Sequences[index], session, revision), nil
 		}
 	}
 	for _, g := range draft.Sequences[index].Groups {
 		if g.ID == groupID {
-			view := timelineView(draft, draft.Sequences[index], w.session, w.revision)
+			session, revision := w.session, w.revision
 			w.mu.Unlock()
-			return view, nil
+			return timelineView(draft, draft.Sequences[index], session, revision), nil
 		}
 	}
 	if !automatic && req.ExpectedRevision != draft.Sequences[index].Revision {
@@ -152,6 +152,7 @@ func (s *Service) importSequenceSkillResult(ctx context.Context, projectID, sequ
 			return TimelineView{}, err
 		}
 	}
+	view := timelineView(draft, draft.Sequences[index], "", 0)
 	w.mu.Lock()
 	w.document = draft
 	if !automatic {
@@ -162,7 +163,8 @@ func (s *Service) importSequenceSkillResult(ctx context.Context, projectID, sequ
 	}
 	w.revision++
 	w.markDirty()
-	view := timelineView(cloneProject(draft), draft.Sequences[index], w.session, w.revision)
+	view.Session = w.session
+	view.ProjectRevision = w.revision
 	w.mu.Unlock()
 	if err = s.refreshProjectMedia(ctx); err != nil {
 		return view, err

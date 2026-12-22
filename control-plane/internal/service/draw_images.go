@@ -83,7 +83,10 @@ func (s *Service) drawImageAssets(ctx context.Context, projectID string, c proje
 			return nil, fmt.Errorf("每个构图最多使用 32 份图片原件: %w", model.ErrArgument)
 		}
 		if project.IsCameraRaw(r.Source.OriginalPath) {
-			sha, e := sequenceFileDigest(r.Source.OriginalPath)
+			sha, e := s.cachedFileSHA256(ctx, r.Source.OriginalPath)
+			if e != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if e != nil || sha != r.Source.SHA256 {
 				return nil, model.ErrConflict
 			}
@@ -101,7 +104,7 @@ func (s *Service) drawImageAssets(ctx context.Context, projectID string, c proje
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, model.ErrConflict
 		}
-		sha, err := sequenceFileDigest(path)
+		sha, err := s.cachedFileSHA256(ctx, path)
 		if err != nil {
 			return nil, err
 		}

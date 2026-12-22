@@ -145,3 +145,35 @@ func TestResourceLoudnessConcurrentConflictAndCancelReleasesLock(t *testing.T) {
 		t.Fatal("lock still held after cancel")
 	}
 }
+
+func TestResourceWaveformConcurrentWaitAndReuse(t *testing.T) {
+	svc, pid, rid, _, _ := loudnessProject(t, "3")
+	ctx := t.Context()
+	type outcome struct {
+		raw json.RawMessage
+		err error
+	}
+	const callers = 3
+	results := make(chan outcome, callers)
+	for range callers {
+		go func() {
+			raw, err := svc.ResourceWaveform(ctx, pid, rid, 2)
+			results <- outcome{raw, err}
+		}()
+	}
+	var first string
+	for i := range callers {
+		res := <-results
+		if res.err != nil {
+			t.Fatalf("caller %d failed: %v", i, res.err)
+		}
+		if !json.Valid(res.raw) || len(res.raw) == 0 {
+			t.Fatalf("caller %d returned invalid waveform json", i)
+		}
+		if i == 0 {
+			first = string(res.raw)
+		} else if string(res.raw) != first {
+			t.Fatalf("caller %d received inconsistent waveform output", i)
+		}
+	}
+}

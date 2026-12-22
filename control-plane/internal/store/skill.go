@@ -57,6 +57,12 @@ func (s *Store) SkillList(ctx context.Context, kind string) ([]json.RawMessage, 
 	return out, rows.Err()
 }
 
+func (s *Store) CountActiveSkillRuns(ctx context.Context) (int, error) {
+	var count int
+	err := s.q.QueryRowContext(ctx, "SELECT COUNT(*) FROM vac_skill_runs WHERE CASE WHEN json_valid(body) THEN json_extract(body, '$.state') END IN ('running', 'queued')").Scan(&count)
+	return count, err
+}
+
 // expected=0 inserts; positive versions use a compare-and-swap.
 func (s *Store) SkillPut(ctx context.Context, kind, id string, expected int, value any) error {
 	if kind == "run" && !s.tx {

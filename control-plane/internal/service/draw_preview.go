@@ -87,9 +87,13 @@ func (s *Service) startPreviewProcess(key, environment, worker string) (*drawFra
 	s.drawMu.Lock()
 	defer s.drawMu.Unlock()
 	if p := s.drawFrames[key]; p != nil {
-		if p.environment != environment {
-			p.stop()
-			<-p.done
+		if environment != "" {
+			if p.environment == "" {
+				p.environment = environment
+			} else if p.environment != environment {
+				p.stop()
+				<-p.done
+			}
 		}
 		select {
 		case <-p.done:

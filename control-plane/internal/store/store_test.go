@@ -928,3 +928,33 @@ func TestListActiveTasksEmptyWhenOnlyTerminal(t *testing.T) {
 		t.Fatalf("ListActiveTasks returned %d tasks, want 0", len(got))
 	}
 }
+
+func TestCountActiveSkillRuns(t *testing.T) {
+	s := mustOpen(t)
+	ctx := context.Background()
+
+	states := map[string]string{
+		"run_1": "running",
+		"run_2": "queued",
+		"run_3": "succeeded",
+		"run_4": "cancelled",
+		"run_5": "waiting_human",
+		"run_6": "running",
+	}
+	for id, st := range states {
+		if err := s.SkillPut(ctx, "run", id, 0, map[string]any{"id": id, "version": 1, "state": st}); err != nil {
+			t.Fatalf("SkillPut(%s): %v", id, err)
+		}
+	}
+	// Invalid JSON rows must be ignored gracefully, matching the previous Go-side filter.
+	if _, err := s.DB().ExecContext(ctx, "INSERT INTO vac_skill_runs (id,version,body) VALUES ('run_bad',1,'{not-json')"); err != nil {
+		t.Fatalf("insert malformed run: %v", err)
+	}
+	got, err := s.CountActiveSkillRuns(ctx)
+	if err != nil {
+		t.Fatalf("CountActiveSkillRuns: %v", err)
+	}
+	if got != 3 {
+		t.Fatalf("CountActiveSkillRuns = %d, want 3", got)
+	}
+}

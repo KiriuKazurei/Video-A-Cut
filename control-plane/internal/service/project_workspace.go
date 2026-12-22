@@ -19,7 +19,6 @@ import (
 
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/project"
-	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/skill"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/store"
 )
 
@@ -286,16 +285,11 @@ func (s *Service) ProjectWorkspace(ctx context.Context) (project.Session, error)
 	if err != nil {
 		return view, err
 	}
-	rows, err := s.st.SkillList(ctx, "run")
+	activeRuns, err := s.st.CountActiveSkillRuns(ctx)
 	if err != nil {
 		return view, err
 	}
-	for _, raw := range rows {
-		var run skill.Run
-		if json.Unmarshal(raw, &run) == nil && (run.State == "running" || run.State == "queued") {
-			count++
-		}
-	}
+	count += activeRuns
 	w.mu.Lock()
 	count += len(w.draining)
 	w.mu.Unlock()

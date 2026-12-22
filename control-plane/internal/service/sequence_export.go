@@ -252,21 +252,24 @@ func (s *Service) sequenceExportOutputDir(projectID, sequenceID, contentVersion 
 	return filepath.Join(s.workspace.root, "sequences", projectID, sequenceID, "export-"+key[:16])
 }
 
-func (s *Service) sequenceExportCacheReady(projectID, sequenceID string, view TimelineView, spec sequenceEncodeSpec) bool {
+func (s *Service) sequenceExportCacheReady(ctx context.Context, projectID, sequenceID string, view TimelineView, spec sequenceEncodeSpec) (bool, error) {
 	if spec.Native || s.workspace == nil {
-		return false
+		return false, nil
 	}
 	output := s.sequenceExportOutputDir(projectID, sequenceID, view.ContentVersion, spec)
 	raw, err := os.ReadFile(filepath.Join(output, "program.json"))
 	if err != nil {
-		return false
+		return false, nil
 	}
 	var report SequencePreview
 	if json.Unmarshal(raw, &report) != nil || report.ContentVersion != view.ContentVersion {
-		return false
+		return false, nil
 	}
-	digest, err := sequenceFileDigest(filepath.Join(output, "program.mp4"))
-	return err == nil && digest == report.SHA256
+	digest, err := s.cachedFileSHA256(ctx, filepath.Join(output, "program.mp4"))
+	if err != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return err == nil && digest == report.SHA256, nil
 }
 
 func (s *Service) renderSequenceExport(ctx context.Context, projectID, sequenceID string, view TimelineView, spec sequenceEncodeSpec) (SequencePreview, string, error) {
@@ -297,7 +300,10 @@ func (s *Service) renderSequenceExport(ctx context.Context, projectID, sequenceI
 	raw, readErr := os.ReadFile(filepath.Join(output, "program.json"))
 	valid := readErr == nil && json.Unmarshal(raw, &report) == nil && report.ContentVersion == view.ContentVersion
 	if valid {
-		digest, digestErr := sequenceFileDigest(mp4)
+		digest, digestErr := s.cachedFileSHA256(ctx, mp4)
+		if digestErr != nil && ctx.Err() != nil {
+			return report, "", ctx.Err()
+		}
 		valid = digestErr == nil && digest == report.SHA256
 	}
 	if !valid {
@@ -358,7 +364,7 @@ func (s *Service) exportEncodedSequence(ctx context.Context, projectID, sequence
 	if current.Session != req.Session || current.ContentVersion != req.ContentVersion {
 		return report, model.ErrConflict
 	}
-	digest, err := sequenceFileDigest(src)
+	digest, err := s.cachedFileSHA256(ctx, src)
 	if err != nil {
 		return report, err
 	}

@@ -88,3 +88,42 @@ func TestDrawingFontDependencyChangesOnlyWithFontContents(t *testing.T) {
 		t.Fatal("font content failed to invalidate frame environment")
 	}
 }
+
+func TestTimelineViewStripsHistoryWithoutMutatingSource(t *testing.T) {
+	doc := project.AvpDocument{}
+	seq := project.NewSequence("demo")
+	seq.History = []project.EditRecord{
+		{ID: "e1", Label: "first", Actor: "human:webui"},
+		{ID: "e2", Label: "second", Actor: "human:webui"},
+	}
+	seq.HistoryCursor = 1
+	seq.Tracks = []project.Track{
+		{ID: "trk_1", Kind: "code", Height: 60, Clips: []project.Clip{
+			{ID: "clip_1", ResourceID: "res_1", Duration: 30, Speed: 1, SourceOut: project.Time{Value: 30, Scale: 30}, Code: &project.CodeClip{Description: "intro"}},
+		}},
+	}
+	view := timelineView(&doc, seq, "sess_1", 7)
+	if len(seq.History) != 2 {
+		t.Fatalf("source sequence history mutated: got %d", len(seq.History))
+	}
+	if len(view.Sequence.History) != 0 {
+		t.Fatalf("view sequence must strip history: got %d", len(view.Sequence.History))
+	}
+	if len(view.History) != 2 || !view.History[0].Applied || view.History[1].Applied {
+		t.Fatalf("unexpected history summary: %+v", view.History)
+	}
+	// Mutating the returned view must not alias the caller's tracks or code clip.
+	view.Sequence.Tracks[0].Clips[0].Code.Description = "mutated"
+	if seq.Tracks[0].Clips[0].Code.Description != "intro" {
+		t.Fatal("view aliased caller code clip")
+	}
+}
+
+func TestSequenceSourcesUseDrawingDetection(t *testing.T) {
+	if sequenceSourcesUseDrawing([]sequenceSource{{ID: "v1"}, {ID: "a1"}}) {
+		t.Fatal("plain media sources must not be treated as drawing sources")
+	}
+	if !sequenceSourcesUseDrawing([]sequenceSource{{ID: "v1"}, {ID: "d1", Draw: &project.DrawDocument{}}}) {
+		t.Fatal("drawing source must be detected")
+	}
+}

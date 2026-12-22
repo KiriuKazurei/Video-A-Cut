@@ -456,7 +456,7 @@ func (s *Service) DrawRenderPathFormat(projectID, id, version, format string) (s
 	if err != nil || !info.Mode().IsRegular() {
 		return "", report, model.ErrNotFound
 	}
-	sha, err := sequenceFileDigest(path)
+	sha, err := s.cachedFileSHA256(context.Background(), path)
 	if err != nil {
 		return "", report, err
 	}
@@ -532,12 +532,12 @@ func (s *Service) ImportDrawComposition(ctx context.Context, actor, projectID, i
 	key := "draw-import:" + req.IdempotencyKey
 	hash := skillHash(req)
 	if old, ok := w.timelineReceipts[key]; ok {
-		view := timelineView(draft, draft.Sequences[index], w.session, w.revision)
+		session, revision := w.session, w.revision
 		w.mu.Unlock()
 		if old.Hash != hash {
 			return TimelineView{}, model.ErrConflict
 		}
-		return view, nil
+		return timelineView(draft, draft.Sequences[index], session, revision), nil
 	}
 	if draft.Sequences[index].Revision != req.ExpectedRevision {
 		w.mu.Unlock()
@@ -626,6 +626,7 @@ func (s *Service) ImportDrawComposition(ctx context.Context, actor, projectID, i
 	if err = s.materializeResource(ctx, resource, projectID); err != nil {
 		return TimelineView{}, err
 	}
+	view := timelineView(draft, *seq, "", 0)
 	w.mu.Lock()
 	w.document = draft
 	w.revision++
@@ -635,12 +636,13 @@ func (s *Service) ImportDrawComposition(ctx context.Context, actor, projectID, i
 		w.timelineReceipts = map[string]timelineReceipt{}
 	}
 	w.timelineReceipts[key] = timelineReceipt{Hash: hash}
-	view := timelineView(draft, *seq, w.session, w.revision)
+	view.Session = w.session
+	view.ProjectRevision = w.revision
 	w.mu.Unlock()
 	if err = s.refreshProjectMedia(ctx); err != nil {
 		return TimelineView{}, err
 	}
-	s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": seq.ID})
-	s.scheduleCodeDescriptions(projectID, seq.ID)
+	s.publish("workspace.timeline.changed", map[string]any{"project_id": projectID, "sequence_id": view.Sequence.ID})
+	s.scheduleCodeDescriptions(projectID, view.Sequence.ID)
 	return view, nil
 }

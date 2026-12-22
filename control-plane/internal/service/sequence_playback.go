@@ -109,7 +109,11 @@ func (s *Service) SequencePlaybackPlan(ctx context.Context, projectID, sequenceI
 	if raw, e := os.ReadFile(filepath.Join(output, "program.json")); e == nil {
 		var movie SequencePreview
 		if json.Unmarshal(raw, &movie) == nil && movie.ContentVersion == view.ContentVersion {
-			if digest, e := sequenceFileDigest(filepath.Join(output, "program.mp4")); e == nil && digest == movie.SHA256 {
+			digest, digestErr := s.cachedFileSHA256(ctx, filepath.Join(output, "program.mp4"))
+			if digestErr != nil && ctx.Err() != nil {
+				return plan, ctx.Err()
+			}
+			if digestErr == nil && digest == movie.SHA256 {
 				plan.Mode = "cached"
 			}
 		}
@@ -204,7 +208,11 @@ func segmentInputs(seq project.Sequence, sources []sequenceSource, start, end in
 	if seq.Height > max(960, seq.Width) {
 		renderer = "bounded-preview-v4-long960-source8-main31"
 	}
-	key := skillHash(map[string]any{"state": state, "sources": selected, "start": start, "end": end, "renderer": renderer, "drawing_environment": drawingEnvironmentVersion()})
+	keyPayload := map[string]any{"state": state, "sources": selected, "start": start, "end": end, "renderer": renderer}
+	if sequenceSourcesUseDrawing(selected) {
+		keyPayload["drawing_environment"] = drawingEnvironmentVersion()
+	}
+	key := skillHash(keyPayload)
 	return key, selected
 }
 
@@ -252,13 +260,17 @@ func (s *Service) CreateSequenceSegment(ctx context.Context, projectID, sequence
 	output := filepath.Join(s.workspace.root, "sequences", projectID, sequenceID, "segments", key)
 	if raw, e := os.ReadFile(filepath.Join(output, "program.json")); e == nil {
 		if json.Unmarshal(raw, &result.SequencePreview) == nil && result.ContentVersion == key {
-			if digest, e := sequenceFileDigest(filepath.Join(output, "program.mp4")); e == nil && digest == result.SHA256 {
+			digest, digestErr := s.cachedFileSHA256(ctx, filepath.Join(output, "program.mp4"))
+			if digestErr != nil && ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			if digestErr == nil && digest == result.SHA256 {
 				result.Cached = true
 			}
 		}
 	}
 	if !result.Cached {
-		raw, e := s.sequencePreviewRequest(ctx, sequenceID, view, map[string]any{"operation": "segment", "sequence": view.Sequence, "resources": selected, "output_dir": output, "content_version": key, "window": map[string]int64{"start": start, "end": end}, "preview": true})
+		raw, e := s.sequencePreviewRequest(ctx, sequenceID, view, selected, map[string]any{"operation": "segment", "sequence": view.Sequence, "resources": selected, "output_dir": output, "content_version": key, "window": map[string]int64{"start": start, "end": end}, "preview": true})
 		if e != nil {
 			return result, e
 		}
