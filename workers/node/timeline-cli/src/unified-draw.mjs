@@ -92,6 +92,18 @@ async function settleAll(tasks) {
   if(failure)throw failure.reason;
 }
 
+// Only the static browser runtime is shared across hosts, never project code.
+let sceneBundlePromise;
+function loadSceneBundle() {
+  return sceneBundlePromise??=build({
+    entryPoints:[join(directory,'unified-scene.jsx')],bundle:true,write:false,format:'iife',
+    platform:'browser',jsx:'automatic',loader:{'.glsl':'text','.svg':'text'},define:{'process.env.NODE_ENV':'"production"'}
+  }).then(bundle=>Buffer.from(bundle.outputFiles[0].contents)).catch(error=>{
+    sceneBundlePromise=undefined;
+    throw error;
+  });
+}
+
 /** Owned, persistent frame adapter. Caller must close; it never downloads a browser. */
 export async function openUnifiedDraw({document,assets=[],output_dir,browser_path,browser:sharedBrowser,pages=1,signal,on_state=()=>{}}) {
   signal?.throwIfAborted();
@@ -99,7 +111,14 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
   await validateUnified(document);
   const root=resolve(output_dir);await mkdir(root,{recursive:true});
   on_state('loading');
-  const images={},imageFiles=new Map();
+  const images={},imageFiles=new Map(),imageBuffers=new Map();
+  function loadImage(url) {
+    if(!imageBuffers.has(url))imageBuffers.set(url,readFile(imageFiles.get(url)).catch(error=>{
+      imageBuffers.delete(url);
+      throw error;
+    }));
+    return imageBuffers.get(url);
+  }
   const digest=async path=>hash(await readFile(path));
   for(const node of document.nodes.filter(n=>n.kind==='image')){
     const asset=assets.find(a=>a.resource_id===node.resource_id);
@@ -116,6 +135,7 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
   function setDocument(d) {
     currentDocument=structuredClone(d);
     displayDocument={...currentDocument,sources:currentDocument.sources.map(({source,...s})=>s),asset_bindings:undefined};
+    for(const tab of tabs)tab.documentDirty=true;
   }
   setDocument(document);
   const reactSources=new Map(),motionSources=new Map(),compileCounts=new Map();
@@ -160,7 +180,7 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
     signal?.throwIfAborted();
     const page=await browser.newPage();
     // Track ownership before guardPage, which can itself fail during CDP setup.
-    const tab={page,serial:Promise.resolve(),resourcesDirty:true,lastScale:undefined};
+    const tab={page,serial:Promise.resolve(),resourcesDirty:true,documentDirty:true,lastScale:undefined};
     tabs.push(tab);
     signal?.throwIfAborted();
     await guardPage(page,{origin});
@@ -190,10 +210,18 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
         await page.evaluate(scale=>{const root=document.getElementById('root');root.style.transform='scale('+scale+')';root.style.transformOrigin='top left';},scale);
         tab.lastScale=scale;
       }
-      const bounds=await page.evaluate(snapshot=>window.vacSeek(snapshot),{document:displayDocument,frame:request.frame,key,...(tab.resourcesDirty?{resources:{assets:images,html}}:{})});
+      const {includeGeometry=true}=request;
+      const bounds=await page.evaluate(snapshot=>window.vacSeek(snapshot),{
+        frame:request.frame,key,includeGeometry,
+        ...(tab.documentDirty?{document:displayDocument}:{}),
+        ...(tab.resourcesDirty?{resources:{assets:images,html}}:{})
+      });
       tab.resourcesDirty=false;
+      tab.documentDirty=false;
+      const raw=await page.screenshot({type:'png',omitBackground:true,optimizeForSpeed:true,captureBeyondViewport:false});
+      const png=Buffer.isBuffer(raw)?raw:Buffer.from(raw.buffer,raw.byteOffset,raw.byteLength);
+      if(includeGeometry===false)return {frame:request.frame,png};
       const geometry=bounds.map(b=>({...b,x:b.x/scale,y:b.y/scale,width:b.width/scale,height:b.height/scale}));
-      const png=Buffer.from(await page.screenshot({type:'png',omitBackground:true,optimizeForSpeed:true,captureBeyondViewport:false}));
       const times=new Map(),active=n=>drawFrameContext(currentDocument,n.id,request.frame,times).active;
       const used=new Set(currentDocument.nodes.filter(n=>active(n)&&n.kind==='source').map(n=>n.source_id));
       const engines=[...new Set(currentDocument.sources.filter(s=>used.has(s.id)).map(s=>s.engine))].sort();
@@ -217,13 +245,27 @@ export async function openUnifiedDraw({document,assets=[],output_dir,browser_pat
       if(!sharedBrowser)await browser?.close();
     } finally {
       if(server)await new Promise(done=>{server.close(done);server.closeAllConnections?.();});
+      imageBuffers.clear();
     }
   }
   try{
     signal?.throwIfAborted();
-    const bundle=await build({entryPoints:[join(directory,'unified-scene.jsx')],bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',loader:{'.glsl':'text','.svg':'text'},define:{'process.env.NODE_ENV':'"production"'}});
-    const sceneBundle=Buffer.from(bundle.outputFiles[0].contents);
-    server=createServer(async(req,res)=>{try{if(req.method!=='GET'){res.statusCode=405;res.end();return;}if(imageFiles.has(req.url)){res.setHeader('Content-Type','image/png');res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control','public,max-age=31536000,immutable');res.end(await readFile(imageFiles.get(req.url)));}else if(req.url==='/scene.js'){res.setHeader('Content-Type','application/javascript');res.end(sceneBundle);}else if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><head><style>html,body{margin:0;background:transparent;overflow:hidden}</style></head><body><div id="root"></div><script src="/scene.js"></script></body></html>');}else{res.statusCode=404;res.end();}}catch{res.statusCode=500;res.end();}});
+    const sceneBundle=await loadSceneBundle();
+    server=createServer(async(req,res)=>{
+      try{
+        if(req.method!=='GET'){res.statusCode=405;res.end();return;}
+        if(imageFiles.has(req.url)){
+          res.setHeader('Content-Type','image/png');
+          res.setHeader('Access-Control-Allow-Origin','*');
+          res.setHeader('Cache-Control','public,max-age=31536000,immutable');
+          res.end(await loadImage(req.url));
+        }else if(req.url==='/scene.js'){
+          res.setHeader('Content-Type','application/javascript');res.end(sceneBundle);
+        }else if(req.url==='/'){
+          res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><head><style>html,body{margin:0;background:transparent;overflow:hidden}</style></head><body><div id="root"></div><script src="/scene.js"></script></body></html>');
+        }else{res.statusCode=404;res.end();}
+      }catch{res.statusCode=500;res.end();}
+    });
     await listenDrawServer(server);
     origin='http://127.0.0.1:'+server.address().port;
     for(const id of Object.keys(images))images[id]=origin+images[id];
@@ -335,8 +377,9 @@ function drawFrames(document,from,to,step) {
 }
 
 async function seekPNG(worker,frame,composition,scale) {
-  return (await worker.seek(composition?{frame,request_id:'export-'+frame,revision:composition.revision,
-    content_version:composition.content_version}:{frame,request_id:'source-'+frame,scale})).png;
+  const request=composition?{frame,request_id:'export-'+frame,revision:composition.revision,
+    content_version:composition.content_version}:{frame,request_id:'source-'+frame,scale};
+  return (await worker.seek({...request,includeGeometry:false})).png;
 }
 
 export async function streamDrawFrames({document,assets=[],output_dir,from=0,to=document?.duration_frames,
@@ -430,10 +473,7 @@ async function writeDrawFrames({document,assets=[],output_dir,from=0,to=document
   const sliceAbort=new AbortController();
   const onCallerAbort=()=>sliceAbort.abort(signal.reason);
   signal?.addEventListener('abort',onCallerAbort,{once:true});
-  const host=await openHost({document,assets,output_dir,pages,signal:sliceAbort.signal});
-  const workers=host.workers?.length?host.workers:[host];
-  const writer=createBoundedWriter(Math.max(4,workers.length*2));
-  let primaryError;
+  let host,workers,writer,primaryError;
   const fail=error=>{primaryError??=error;if(!sliceAbort.signal.aborted)sliceAbort.abort(error);};
   async function renderSlice(worker,index) {
     const start=Math.floor(index*missing.length/workers.length);
@@ -462,6 +502,9 @@ async function writeDrawFrames({document,assets=[],output_dir,from=0,to=document
     }
   }
   try {
+    host=await openHost({document,assets,output_dir,pages,signal:sliceAbort.signal});
+    workers=host.workers?.length?host.workers:[host];
+    writer=createBoundedWriter(Math.max(4,workers.length*2));
     await Promise.allSettled(workers.map((worker,i)=>renderSlice(worker,i).catch(fail)));
     await writer.drain({suppressError:Boolean(primaryError)});
     if(primaryError)throw primaryError;
@@ -469,7 +512,10 @@ async function writeDrawFrames({document,assets=[],output_dir,from=0,to=document
     return true;
   } finally {
     signal?.removeEventListener('abort',onCallerAbort);
-    await host.close();
+    if(host){
+      try{await host.close();}
+      catch(closeErr){if(!primaryError)throw closeErr;}
+    }
   }
 }
 
@@ -673,7 +719,7 @@ export async function renderDrawSourceFrame(input) {
   const host=await openUnifiedDraw(input);
   const temporary=join(input.output_dir,'frame.png.partial');
   try{
-    const frame=await host.seek({frame:input.frame,scale:input.scale,request_id:'thumbnail'});
+    const frame=await host.seek({frame:input.frame,scale:input.scale,request_id:'thumbnail',includeGeometry:false});
     await writeFile(temporary,frame.png);
     await rename(temporary,join(input.output_dir,'frame.png'));
     return {frame:input.frame,sha256:hash(frame.png)};

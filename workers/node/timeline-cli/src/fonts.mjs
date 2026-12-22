@@ -20,8 +20,17 @@ async function unlinkedPath(path) {
     if ((await lstat(cursor)).isSymbolicLink()) return false;
     if (dirname(cursor) === cursor) break;
   }
+  return unchangedPath(path);
+}
+
+async function unchangedPath(path) {
   const actual = await realpath(path);
   return process.platform === 'win32' ? actual.toLowerCase() === path.toLowerCase() : actual === path;
+}
+
+// visit already checked this directory and all its ancestors.
+async function unlinkedChild(path, before) {
+  return before.isFile() && !before.isSymbolicLink() && await unchangedPath(path);
 }
 
 /** Injectable roots keep catalogue tests local; no fonts are downloaded or installed. */
@@ -48,13 +57,13 @@ export function createFontCatalog({ roots = systemFontDirectories(), refreshInte
         if (!entry.isFile() || !/\.(ttf|otf|ttc)$/i.test(entry.name)) continue;
         try {
           const before = await lstat(path);
-          if (!before.isFile() || before.isSymbolicLink() || !await unlinkedPath(path)) continue;
+          if (!await unlinkedChild(path, before)) continue;
           const stamp = `${before.size}:${before.mtimeMs}:${before.ctimeMs}:${before.ino}`;
           let record = files.get(path);
           if (record?.stamp !== stamp) {
             const bytes = await readFile(path);
             const after = await lstat(path);
-            if (after.isSymbolicLink() || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) continue;
+            if (!after.isFile() || after.isSymbolicLink() || after.ino !== before.ino || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) continue;
             const parsed = fontkit.create(bytes), sha256 = createHash('sha256').update(bytes).digest('hex');
             const faces = [];
             for (const face of parsed.fonts || [parsed]) {

@@ -28,17 +28,17 @@ function acknowledge(key, id, error) {
 }
 function HtmlLayer({html, frame, requestKey, id, fps}) {
   const element = useRef(null);
-  const [loaded, setLoaded] = useState(0);
+  const [loadedHtml, setLoadedHtml] = useState(null);
   useLayoutEffect(() => {
     const listener = event => {
       if (event.source !== element.current?.contentWindow || event.data?.vac !== 'frame-ready') return;
       if (event.data.key === requestKey) acknowledge(requestKey, id, event.data.error);
     };
     window.addEventListener('message', listener);
-    if (loaded) element.current.contentWindow.postMessage({vac:'seek', frame, fps, key:requestKey}, '*');
+    if (html != null && loadedHtml === html && element.current?.contentWindow) element.current.contentWindow.postMessage({vac:'seek', frame, fps, key:requestKey}, '*');
     return () => window.removeEventListener('message', listener);
-  }, [frame, requestKey, loaded, id, fps]);
-  return <iframe ref={element} sandbox="allow-scripts" srcDoc={html} onLoad={() => setLoaded(n=>n+1)}
+  }, [html, frame, requestKey, loadedHtml, id, fps]);
+  return <iframe key={html} ref={element} sandbox="allow-scripts" srcDoc={html} onLoad={() => setLoadedHtml(html)}
     style={{border:0, width:'100%', height:'100%', display:'block', pointerEvents:'none'}}/>;
 }
 function ReactSource({component:Component,frame,requestKey,id,parameters}) {
@@ -101,38 +101,50 @@ function Scene({document, frame, requestKey, assets, html}) {
   </div>;
 }
 const root=createRoot(document.getElementById('root'));
-let resources={assets:{},html:{}};
+let cachedDocument,resources={assets:{},html:{}};
 const imageBlobs=new Map();
 const imageData=new Map();
 const dataURI=blob=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);});
 window.vacSeek=async snapshot=>{
   if(snapshot.resources){
-    const assets={};
+    const assets={},needsHTML=Object.keys(snapshot.resources.html??{}).length>0;
+    if(!needsHTML)imageData.clear();
     for(const [id,url] of Object.entries(snapshot.resources.assets)){
-      if(!imageBlobs.has(url)){const response=await fetch(url);if(!response.ok)throw Error('Drawing image failed to load');const blob=await response.blob();imageBlobs.set(url,URL.createObjectURL(blob));imageData.set(url,await dataURI(blob));}
-      assets[id]=imageBlobs.get(url);
+      if(!imageBlobs.has(url)){
+        const response=await fetch(url);
+        if(!response.ok)throw Error('Drawing image failed to load');
+        const blob=await response.blob();
+        imageBlobs.set(url,{blob,src:URL.createObjectURL(blob)});
+      }
+      const {blob,src}=imageBlobs.get(url);
+      if(needsHTML&&!imageData.has(url))imageData.set(url,await dataURI(blob));
+      assets[id]=src;
     }
     // Opaque sandboxed HTML cannot read loopback/blob resources in current
     // Chromium. Resolve its data URIs inside the browser, never over CDP.
-    const html=Object.fromEntries(Object.entries(snapshot.resources.html).map(([id,source])=>{for(const url of Object.values(snapshot.resources.assets))source=source.replaceAll(url,imageData.get(url));return [id,source];}));
+    const html=Object.fromEntries(Object.entries(snapshot.resources.html??{}).map(([id,source])=>{for(const url of Object.values(snapshot.resources.assets))source=source.replaceAll(url,imageData.get(url));return [id,source];}));
     resources={assets,html};
   }
-  const {document:d,frame,key}=snapshot;
+  if(snapshot.document)cachedDocument=snapshot.document;
+  const d=cachedDocument,{frame,key}=snapshot;
   const times=new Map(),active=n=>drawFrameContext(d,n.id,frame,times).active;
   const expected=d.nodes.filter(n=>active(n)&&n.kind==='source').map(n=>n.id);
   current={key,expected:['$react',...expected],ready:new Set()};
   const ready=wait(key);
-  root.render(<Player component={Scene} inputProps={{...snapshot,...resources,requestKey:key}} compositionWidth={d.canvas.width}
+  root.render(<Player component={Scene} inputProps={{document:d,frame,...resources,requestKey:key}} compositionWidth={d.canvas.width}
     compositionHeight={d.canvas.height} fps={d.canvas.fps.num/d.canvas.fps.den} durationInFrames={d.duration_frames}
     style={{width:d.canvas.width,height:d.canvas.height}} controls={false} autoPlay={false} initiallyShowControls={false}/>);
   let timer;
   try {
     await Promise.race([ready,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Layers did not complete requested frame: '+expected.join(','))),15000);})]);
+    // Flush React 18 passive useEffect hooks scheduled on MessageChannel during commit.
+    await new Promise(resolve=>{const channel=new MessageChannel();channel.port1.onmessage=resolve;channel.port2.postMessage(null);});
     await document.fonts.ready;
     await Promise.all([...document.images].map(image=>image.decode()));
     // All active layers acknowledged their layout and assets above. The host
     // screenshot flushes paint; another pair of display ticks per source frame
     // only throttles deterministic batch rendering to the monitor cadence.
+    if(snapshot.includeGeometry===false)return [];
     return [...document.querySelectorAll('[data-vac-node]')].map(element=>{const b=element.getBoundingClientRect();return {id:element.dataset.vacNode,x:b.x,y:b.y,width:b.width,height:b.height};});
   } finally {clearTimeout(timer);pending.delete(key);}
 };

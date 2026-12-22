@@ -60,6 +60,7 @@ export async function openSequenceGPU({browser_path,backend='auto'}={}) {
    };
    return {available:true,renderer,hardware_accelerated:!!debug&&!/swiftshader|llvmpipe|software|basic render|warp/i.test(renderer),reason:''};
   },backend==='cpu');
-  return {browser,capabilities,render:async input=>Buffer.from(await page.evaluate(input=>window.sequenceCompose(input),input),'base64'),close:async()=>{try{await browser.close();}finally{await new Promise(done=>server.close(done));}}};
+  const renderBase64=input=>page.evaluate(input=>window.sequenceCompose(input),input);
+  return {browser,capabilities,renderBase64,render:async input=>Buffer.from(await renderBase64(input),'base64'),close:async()=>{try{await browser.close();}finally{await new Promise(done=>server.close(done));}}};
  }catch(error){await browser.close();server.close();throw error;}
 }

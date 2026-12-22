@@ -2,8 +2,8 @@ import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {sequenceGraph,renderSequence,renderSequenceFrame,renderSequenceCaptionFrame,selectedTracks} from './sequence.mjs';
-import {runTool} from './media.mjs';
-import {openUnifiedDraw} from './unified-draw.mjs';
+import {spawnMediaTool} from './media.mjs';
+import {drawFrameVisualSignature,openUnifiedDraw} from './unified-draw.mjs';
 import {openSequenceGPU} from './sequence-gpu.mjs';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -43,7 +43,7 @@ export async function createSequenceFrameSession({output_dir:root,cache_bytes=64
   let png=get(finalKey);
   if(png){stats.frame_cache_hits++;return {content_version:input.content_version,frame,image:'data:image/png;base64,'+png.toString('base64'),diagnostics:{...diagnostics(),elapsed_ms:performance.now()-started}};}
   await ensureGPU();
-  const layers=[],prepared=structuredClone(sequence),flattened=[...resources];
+  const sourceBuffers=[];
   for(const [i,layer] of graph.frameLayers.entries()){
    const r=resources.find(r=>r.id===layer.resource_id),key='source:'+keys[i];let source=get(key);
    if(source)stats.source_cache_hits++;
@@ -51,35 +51,61 @@ export async function createSequenceFrameSession({output_dir:root,cache_bytes=64
     if(r.draw_document){
      const entry=await drawingHost(r);
      const d=r.draw_document,sourceFrame=Math.min(d.duration_frames-1,Math.max(0,Math.floor(layer.source_time*d.canvas.fps.num/d.canvas.fps.den+1e-7)));
-     source=(await entry.host.seek({frame:sourceFrame,request_id:'sequence-frame'})).png;
+     source=(await entry.host.seek({frame:sourceFrame,request_id:'sequence-frame',includeGeometry:false})).png;
     }else if(r.kind==='image')source=await readFile(r.path);
     else{
-     const path=join(root,'decoded.png');await runTool('ffmpeg',['-v','error','-nostdin','-y','-ss',String(layer.source_time),'-i',r.path,'-map',`0:${layer.stream_index}`,'-frames:v','1','-threads','1',path],{timeoutMs:30_000});source=await readFile(path);
+     source=await spawnMediaTool('ffmpeg',[
+      '-v','error','-nostdin','-ss',String(layer.source_time),'-i',r.path,'-map',`0:${layer.stream_index}`,
+      '-frames:v','1','-threads','1','-f','image2pipe','-vcodec','png','pipe:1'
+     ],{timeoutMs:30_000,binary:true,maxOutputBytes:256*1024*1024}).done;
+     if(!source.length)throw Error('FFmpeg returned no video frame');
     }
     stats.source_renders++;put(key,source);
    }
-   layers.push({...layer,png:source.toString('base64')});
-   const id='frame:'+layer.clip_id,path=join(root,'input-'+i+'.png');await writeFile(path,source);
-   flattened.push({...r,id,kind:'image',draw_document:undefined,path});
-   for(const track of prepared.tracks){const clip=track.clips.find(c=>c.id===layer.clip_id);if(clip){clip.resource_id=id;clip.stream_index=0;}}
+   sourceBuffers.push(source);
   }
+  let base64;
   if(capabilities.available){
    try{
+    const layers=graph.frameLayers.map((layer,i)=>({...layer,png:sourceBuffers[i].toString('base64')}));
     if(graph.cues.length){const key='caption:'+hash({width:sequence.width,height:sequence.height,cues:graph.cues});let caption=get(key);if(!caption){caption=await renderSequenceCaptionFrame({sequence,cues:graph.cues,frame,output_dir:join(root,'captions')});put(key,caption);}layers.push({png:caption.toString('base64'),width:sequence.width,height:sequence.height,x:0,y:0,crop:[0,0,0,0],brightness:1,opacity:1,fade_color:0});}
-    png=await gpu.render({width:sequence.width,height:sequence.height,layers});
+    base64=await gpu.renderBase64({width:sequence.width,height:sequence.height,layers});
+    png=Buffer.from(base64,'base64');
    }catch(error){capabilities.available=false;capabilities.reason=error.message;}
   }
-  if(!png){await renderSequenceFrame({sequence:prepared,resources:flattened,frame,output_dir:join(root,'cpu'),content_version:input.content_version});png=await readFile(join(root,'cpu','frame.png'));}
+  if(!png){
+   const prepared=structuredClone(sequence),flattened=[...resources];
+   for(const [i,layer] of graph.frameLayers.entries()){
+    const r=resources.find(r=>r.id===layer.resource_id);
+    const id='frame:'+layer.clip_id,path=join(root,'input-'+i+'.png');
+    await writeFile(path,sourceBuffers[i]);
+    flattened.push({...r,id,kind:'image',draw_document:undefined,path});
+    for(const track of prepared.tracks){const clip=track.clips.find(c=>c.id===layer.clip_id);if(clip){clip.resource_id=id;clip.stream_index=0;}}
+   }
+   await renderSequenceFrame({sequence:prepared,resources:flattened,frame,output_dir:join(root,'cpu'),content_version:input.content_version});
+   png=await readFile(join(root,'cpu','frame.png'));
+   base64=png.toString('base64');
+  }
   put(finalKey,png);
-  return {content_version:input.content_version,frame,image:'data:image/png;base64,'+png.toString('base64'),diagnostics:{...diagnostics(),elapsed_ms:performance.now()-started}};
+  return {content_version:input.content_version,frame,image:'data:image/png;base64,'+base64,diagnostics:{...diagnostics(),elapsed_ms:performance.now()-started}};
  };
  return {
   render:input=>{generation++;return queue(()=>render(input));},diagnostics,
   renderSegment:input=>{generation++;return queue(async()=>{await ensureGPU();return renderSequence(input,{prepareDrawFrames:async options=>{
    const r=input.resources.find(r=>r.id===options.resource_id),entry=await drawingHost(r);await mkdir(options.output_dir,{recursive:true});
+   const prefix='segment-source:'+hash({id:r.id,doc:r.draw_document,assets:r.assets,scale:options.scale})+':';
+   let previous;
    for(let frame=options.from_frame;frame<options.to_frame;frame+=options.frame_step??1){
-    const key='segment-source:'+hash({id:r.id,doc:r.draw_document,assets:r.assets,scale:options.scale,frame});let png=get(key);
-    if(!png){png=(await entry.host.seek({frame,scale:options.scale,request_id:'segment-'+frame})).png;put(key,png);}
+    const key=prefix+frame;
+    let png=get(key),signature;
+    if(!png){
+     signature=drawFrameVisualSignature(r.draw_document,frame);
+     if(previous&&previous.signature===undefined)previous.signature=drawFrameVisualSignature(r.draw_document,previous.frame);
+     png=signature===previous?.signature?previous.png:
+      (await entry.host.seek({frame,scale:options.scale,request_id:'segment-'+frame,includeGeometry:false})).png;
+     put(key,png);
+    }
+    previous={frame,signature,png};
     await writeFile(join(options.output_dir,String(frame/(options.frame_step??1)).padStart(6,'0')+'.png'),png);
    }
    return join(options.output_dir,'%06d.png');

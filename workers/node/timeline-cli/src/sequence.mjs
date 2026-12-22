@@ -305,12 +305,16 @@ async function subtitleFile(output, cues, sequence, scale = 1) {
  if (!cues.length) return undefined;
  const catalogue = await installedFonts(), fonts = catalogue.map(f=>f.family), defaultFont = ['Microsoft YaHei','Noto Sans CJK SC','Arial'].find(f=>fonts.includes(f)) || fonts[0];
  if (!defaultFont) throw Error('没有可用的本地字幕字体');
+ const uniqueFonts = [...new Set(cues.map(c=>c.font || defaultFont))];
+ for (const font of uniqueFonts) if (!fonts.includes(font)) throw Error(`字体不可用：${font}`);
+ const resolved = await resolveFonts(uniqueFonts);
+ // Multiple faces in a collection can share both fields recorded by the report.
+ const records = new Map();
+ for (const {family,sha256} of resolved) records.set(family+':'+sha256,{family,sha256});
  let ass = `[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nPlayResX: ${sequence.width}\nPlayResY: ${sequence.height}\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\n`;
- const records = [], events = [];
+ const events = [];
  for (const [i,c] of cues.entries()) {
   const font = c.font || defaultFont;
-  if (!fonts.includes(font)) throw Error(`字体不可用：${font}`);
-  records.push(...await resolveFonts([font]));
   const layout = subtitleLayoutForSequence(sequence, c.size, scale);
   const { marginH, marginV, outline, shadow } = layout;
   ass += `Style: P${i},${font},${c.size ?? 36},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,${outline},${shadow},2,${marginH},${marginH},${marginV},1\n`;
@@ -318,7 +322,7 @@ async function subtitleFile(output, cues, sequence, scale = 1) {
   events.push(`Dialogue: ${i},${assTime(Math.round(c.start*100))},${assTime(Math.round(c.end*100))},P${i},,0,0,0,,${text}\n`);
  }
  ass += '\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n' + events.join('');
- const path=join(output,'subtitles.ass');await writeFile(path,ass,'utf8');return {path,fonts:records.map(({family,sha256})=>({family,sha256}))};
+ const path=join(output,'subtitles.ass');await writeFile(path,ass,'utf8');return {path,fonts:[...records.values()]};
 }
 
 export async function renderSequenceCaptionFrame({sequence,cues,frame,output_dir:output},{run=runTool}={}) {

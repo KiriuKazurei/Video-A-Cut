@@ -5,7 +5,9 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkDraw,renderDraw,drawBrowser} from '../src/draw-runtime.mjs';
 import {runTool,spawnMediaTool,probeMedia} from '../src/media.mjs';
-import {EventEmitter} from 'node:events';
+import {EventEmitter,getEventListeners} from 'node:events';
+import * as nodeModule from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:http';
 import puppeteer from 'puppeteer-core';
 import {guardPage} from '../src/draw-network.mjs';
@@ -240,6 +242,11 @@ test('unified frame host seeks native HyperFrames, React and imported images tog
    if(frame===29)assert(pixel(data,285,15)[0]<80);
    await writeFile(join(output,'frame-'+frame+'.png'),result.png);
   }
+  for(const frame of [15,0,29,15]){
+   const batch=await host.seek({frame,includeGeometry:false});
+   assert.deepEqual(Object.keys(batch).sort(),['frame','png']);
+   assert.equal(createHash('sha256').update(batch.png).digest('hex'),hashes.get(frame),'batch and interactive pixels differ at '+frame);
+  }
   await host.update({...document,nodes:document.nodes.filter(n=>n.id!=='image')});
   const transparent=await host.seek({frame:15,revision:'transparent',request_id:'alpha'}),data=rgba(transparent.png);
   assert.equal(pixel(data,5,170)[3],0,'background must remain transparent');
@@ -338,7 +345,7 @@ test('streamDrawFrames bounds in-flight seeks behind slow writes and orders out-
 test('streamDrawFrames validates ranges and reuses adjacent equivalent frames on a legacy host',async()=>{
  const document={duration_frames:14,nodes:[]},seeks=[],output=[];
  const options={document,from:2,to:18,step:2,openHost:async()=>({
-  seek:async({frame})=>{seeks.push(frame);return {png:Buffer.from([frame])};},close:async()=>{}
+  seek:async({frame,includeGeometry})=>{assert.equal(includeGeometry,false);seeks.push(frame);return {png:Buffer.from([frame])};},close:async()=>{}
  }),writeFrame:(png,frame)=>{assert.equal(png[0],2);output.push(frame);}};
  for(const invalid of [{from:1},{step:0},{to:2},{to:NaN},{document:{duration_frames:1.2}}])
   await assert.rejects(streamDrawFrames({...options,...invalid}),/Invalid drawing frame range/);
@@ -374,13 +381,17 @@ test('drawing PNG slices share a bounded writer and publish every frame after pa
  const logs=[[],[],[]];let active=0,peak=0,closed=0;
  const openHost=async({pages})=>{
   assert.equal(pages,3);
-  return {workers:logs.map(log=>({async seek({frame}){
+  return {workers:logs.map(log=>({async seek({frame,includeGeometry}){
+   assert.equal(includeGeometry,false);
    peak=Math.max(++active,peak);
    await new Promise(resolve=>setImmediate(resolve));
    active--;log.push(frame);return {png:Buffer.from([frame])};
   }})),close:async()=>{closed++;}};
  };
  assert.equal(await hasCompleteDrawFrameCache(options),false);
+ const {signal}=new AbortController();
+ await assert.rejects(prepareDrawFrameSource({...options,signal},{openHost:async()=>{throw Error('open failed');}}),/open failed/);
+ assert.equal(getEventListeners(signal,'abort').length,0);
  await prepareDrawFrameSource(options,{openHost});
  assert.equal(peak,3);assert.equal(closed,1);
  for(const [i,log] of logs.entries())assert.deepEqual(log,Array.from({length:8},(_,j)=>i*8+j));
@@ -396,8 +407,24 @@ test('drawing PNG slices share a bounded writer and publish every frame after pa
  assert.equal(await hasCompleteDrawFrameCache(options),false);
 });
 
-test('unified tab pool guards each page and cleans up partially initialized shared browsers',{timeout:30000},async()=>{
- const {openUnifiedDraw}=await import('../src/unified-draw.mjs');
+test('unified tab pool guards each page and cleans up partially initialized shared browsers',{timeout:30000},async t=>{
+ // Use a fresh module cache for the two opens, independent of preceding browser tests.
+ const target=import.meta.resolve('../src/unified-draw.mjs?scene-cache');
+ const spy='data:text/javascript,'+encodeURIComponent(`
+  import {build as compile} from ${JSON.stringify(import.meta.resolve('esbuild'))};
+  export const entries=[];
+  export function build(options){
+   if(options.entryPoints)entries.push(...options.entryPoints);
+   return compile(options);
+  }
+ `);
+ const {entries}=await import(spy);
+ const hook=nodeModule.registerHooks?.({resolve(specifier,context,next){
+  if(context.parentURL===target&&specifier==='esbuild')return {url:spy,shortCircuit:true};
+  return next(specifier,context);
+ }});
+ let openUnifiedDraw;
+ try{({openUnifiedDraw}=await import(target));}finally{hook?.deregister();}
  const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'tabs-'));
  const document=movingDocument(24);
  for(const fail of [true,false]){
@@ -416,10 +443,10 @@ test('unified tab pool guards each page and cleans up partially initialized shar
     async addScriptTag(){this.installs++;},
     async evaluate(fn,arg){
      if(typeof arg==='number')this.scales.push(arg);
-     if(arg?.document)this.snapshots.push(arg);
+     if(arg?.key)this.snapshots.push(arg);
      return [];
     },
-    async screenshot(){return Buffer.from('png');},
+    async screenshot(){return new Uint8Array([0,112,110,103,0]).subarray(1,4);},
     isClosed(){return this.closed;},async close(){this.closed=true;}
    });
    pages.push(page);
@@ -433,15 +460,23 @@ test('unified tab pool guards each page and cleans up partially initialized shar
     assert.equal(host.diagnostics().pages,3);
     assert.deepEqual(host.diagnostics().source_compiles,{s:1});
     const seek=frame=>Promise.all(host.workers.map(w=>w.seek({frame,scale:.5})));
-    await seek(0);
+    const first=await seek(0);
+    assert.deepEqual(first[0].geometry,[]);
+    assert.deepEqual(first[0].engines,['remotion']);
+    const batch=await host.seek({frame:2,scale:.5,includeGeometry:false});
+    assert.deepEqual(batch,{frame:2,png:Buffer.from('png')});
+    assert.equal(pages[0].snapshots[1].includeGeometry,false);
+    assert.equal('document' in pages[0].snapshots[1],false);
+    assert.equal('resources' in pages[0].snapshots[1],false);
     const updated=host.update({...document,seed:7});
     await Promise.all([updated,seek(1)]);
     for(const page of pages){
      assert.equal(page.installs,1);
      assert.deepEqual(page.scales,[.5]);
      assert.ok(page.snapshots[0].resources);
-     assert.equal(page.snapshots[1].resources,undefined);
-     assert.equal(page.snapshots[1].document.seed,7);
+     assert.equal(page.snapshots[0].includeGeometry,true);
+     assert.equal(page.snapshots.at(-1).resources,undefined);
+     assert.equal(page.snapshots.at(-1).document.seed,7);
     }
    } finally {await host.close();}
   }
@@ -449,6 +484,34 @@ test('unified tab pool guards each page and cleans up partially initialized shar
   assert.ok(pages.every(p=>p.closed&&p.commands.includes('Fetch.enable')));
   assert.equal(new Set(pages.filter(p=>p.origin).map(p=>p.origin)).size,1);
  }
+ if(hook)assert.deepEqual(entries,[fileURLToPath(new URL('../src/unified-scene.jsx',import.meta.url))]);
+ else t.diagnostic('Node lacks registerHooks, checking both hosts without esbuild call counts');
+});
+
+test('WebGL sequence frame session decodes video without writing intermediate PNGs',{timeout:60000},async()=>{
+ const {createSequenceFrameSession}=await import('../src/sequence-frame-session.mjs');
+ const output_dir=await mkdtemp(join(process.env.VAC_TEST_OUTPUT,'gpu-'));
+ const path=fileURLToPath(new URL('../fixtures/media/clip_01.mp4',import.meta.url));
+ const clip={id:'clip',resource_id:'video',stream_index:0,at:0,duration:6,
+  source_in:{value:0,scale:30},source_out:{value:6,scale:30},speed:1,effects:{scale:1,transition:0}};
+ const sequence={id:'seq',width:320,height:180,fps:{num:30,den:1},sample_rate:48000,
+  tracks:[{id:'v',kind:'video',clips:[clip]}],markers:[],groups:[]};
+ const resources=[{id:'video',kind:'video',path,metadata:{streams:[{index:0,codec_type:'video'}]}}];
+ const input={sequence,resources,frame:0,content_version:'gpu'};
+ const session=await createSequenceFrameSession({output_dir,prefetch_frames:1});
+ try{
+  const cold=await session.render(input);
+  assert.equal(cold.diagnostics.backend,'webgl2',cold.diagnostics.fallback_reason);
+  assert.match(cold.image,/^data:image\/png;base64,iVBOR/);
+  const warm=await session.render(input);
+  assert.equal(warm.image,cold.image);
+  assert.equal(warm.diagnostics.frame_cache_hits,1);
+  assert.equal(warm.diagnostics.cache_bytes,cold.diagnostics.cache_bytes);
+  await session.prefetch(input);
+  assert.equal(session.diagnostics().prefetched_frames,1);
+  assert.equal(session.diagnostics().backend,'webgl2');
+  assert.deepEqual((await readdir(output_dir)).filter(name=>/^(?:input-\d+|decoded)\.png$/.test(name)),[]);
+ }finally{await session.close();}
 });
 
 test('unified stream cancellation closes the host and reaps the encoder before stage removal',{timeout:15000},async()=>{

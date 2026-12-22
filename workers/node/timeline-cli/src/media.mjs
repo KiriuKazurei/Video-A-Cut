@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 
 export async function runTool(command, args, options = {}) {
-  return spawnMediaTool(command, args, { ...options, pipeStdin: false }).done;
+  return spawnMediaTool(command, args, { ...options, pipeStdin: false, binary: false }).done;
 }
 
-export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputBytes = 8 * 1024 * 1024, cwd, pipeStdin = false } = {}) {
+export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputBytes = 8 * 1024 * 1024, cwd, pipeStdin = false, binary = false } = {}) {
   // Local footage must not cause FFmpeg to fetch URLs hidden in a playlist.
   const name = basename(command).replace(/\.exe$/i, '').toLowerCase();
   if (name === 'ffprobe') args = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,matroska,webm,avi,mpegts,mpegvideo,flv,ogg,wav,mp3,aac,flac', ...args];
@@ -48,7 +48,10 @@ export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputByte
       signal?.removeEventListener('abort', abort);
       if (failed) fail(failure);
       else if (code !== 0) fail(new Error(`${command} exited ${code}: ${stderr.trim()}`));
-      else resolve(Buffer.concat(stdout).toString('utf8'));
+      else {
+        const output = Buffer.concat(stdout, stdoutBytes);
+        resolve(binary ? output : output.toString('utf8'));
+      }
     });
   });
   return { stdin: child.stdin, done, abort: stop };

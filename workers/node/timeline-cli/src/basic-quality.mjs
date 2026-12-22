@@ -21,20 +21,47 @@ function intervals(text, prefix, duration) {
  for(const event of events){const value=Math.max(0,Math.min(duration,Number(event[2])));if(event[1]==='start')start=value;else if(start!==null){result.push({start,end:value});start=null;}}
  if(start!==null)result.push({start,end:duration});return merge(result);
 }
-async function detect(path,kind,duration,{start=0,length=duration,stream,gainDB=0,fadeIn=0,fadeOut=0,run=runTool}={}) {
+const silenceFilter='silencedetect=noise=-50dB:d=1,ametadata=mode=print:file=-';
+async function detect(path,length,{video=false,audio=false,source,run}) {
  const args=['-hide_banner','-v','error','-nostdin'];
+ const start=source?.source_start;
  if(start>0) args.push('-ss',number(start));
  args.push('-i',path,'-t',number(length));
- if(kind==='silence') {
-  const filters=[`volume=${number(gainDB)}dB`];
-  if(fadeIn>0)filters.push(`afade=t=in:st=0:d=${number(Math.min(fadeIn,length))}`);
-  if(fadeOut>0)filters.push(`afade=t=out:st=${number(Math.max(0,length-fadeOut))}:d=${number(Math.min(fadeOut,length))}`);
-  filters.push('silencedetect=noise=-50dB:d=1','ametadata=mode=print:file=-');
-  args.push('-map',stream===undefined?'0:a:0':`0:${stream}`,'-vn','-af',filters.join(','));
+ if(video)args.push('-map','0:v:0','-vf','blackdetect=d=1,metadata=mode=print:file=-');
+ if(audio) {
+  const filters=[];
+  if(source) {
+   const {fade_in:fadeIn,fade_out:fadeOut}=source;
+   filters.push(`volume=${number(source.gain_db||0)}dB`);
+   if(fadeIn>0)filters.push(`afade=t=in:st=0:d=${number(Math.min(fadeIn,length))}`);
+   if(fadeOut>0)filters.push(`afade=t=out:st=${number(Math.max(0,length-fadeOut))}:d=${number(Math.min(fadeOut,length))}`);
+  }
+  filters.push(silenceFilter);
+  args.push('-map',source?.stream_index===undefined?'0:a:0':`0:${source.stream_index}`);
+  if(!video)args.push('-vn');
+  args.push('-af',filters.join(','));
  }
- else args.push('-map','0:v:0','-an','-vf','blackdetect=d=1,metadata=mode=print:file=-');
  args.push('-f','null','-');
- return intervals(await run('ffmpeg',args,{timeoutMs:360000,maxOutputBytes:4*1024*1024}),kind,length);
+ return run('ffmpeg',args,{timeoutMs:360000,maxOutputBytes:4*1024*1024});
+}
+async function expectedAudio(audioSources,run,controller) {
+ const windows=new Array(audioSources.length);
+ let next=0;
+ async function worker() {
+  while(next<audioSources.length && !controller.signal.aborted) {
+   const index=next++,a=audioSources[index],length=a.source_end-a.source_start;
+   if(!(length>0 && a.speed>0)) continue;
+   const output=await detect(a.path,length,{audio:true,source:a,run});
+   const quiet=intervals(output,'silence',length);
+   windows[index]=subtract([{start:0,end:length}],quiet).map(x=>({
+    start:a.timeline_start+x.start/a.speed,end:Math.min(a.timeline_end,a.timeline_start+x.end/a.speed)
+   }));
+  }
+ }
+ // Cancel siblings on failure and wait for their media processes to close.
+ await Promise.all(Array.from({length:Math.min(4,audioSources.length)},()=>worker().catch(error=>controller.abort(error))));
+ controller.signal.throwIfAborted();
+ return windows.flat();
 }
 // Expectations contain source audio windows mapped onto the rendered timeline.
 export async function inspectBasicQuality({path,sha256,duration,videoWindows,audioSources}, {run=runTool}={}) {
@@ -42,18 +69,13 @@ export async function inspectBasicQuality({path,sha256,duration,videoWindows,aud
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(new Error('quality check timed out')),30000);timer.unref();
  const bounded=(command,args,options)=>run(command,args,{...options,signal:options?.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal});
  try {
-  const video=merge(videoWindows), expected=[];
-  for(const a of audioSources) {
-   const length=a.source_end-a.source_start;
-   if(!(length>0 && a.speed>0)) continue;
-   const quiet=await detect(a.path,'silence',length,{start:a.source_start,length,stream:a.stream_index,gainDB:a.gain_db||0,fadeIn:a.fade_in||0,fadeOut:a.fade_out||0,run:bounded});
-   for(const x of subtract([{start:0,end:length}],quiet)) expected.push({start:a.timeline_start+x.start/a.speed,end:Math.min(a.timeline_end,a.timeline_start+x.end/a.speed)});
-  }
-  const black=await detect(path,'black',duration,{run:bounded});
-  for(const x of intersect(black,video)) result.issues.push({kind:'black',...x});
+  const video=merge(videoWindows), expected=await expectedAudio(audioSources,bounded,controller);
+  const output=video.length||expected.length
+   ? await detect(path,duration,{video:video.length>0,audio:expected.length>0,run:bounded}) : '';
+  if(video.length)for(const x of intersect(intervals(output,'black',duration),video)) result.issues.push({kind:'black',...x});
   result.video_status=video.length?'passed':'skipped';
   if(expected.length) {
-   const silence=await detect(path,'silence',duration,{run:bounded});
+   const silence=intervals(output,'silence',duration);
    for(const x of intersect(silence,merge(expected)))result.issues.push({kind:'silence',...x});
    result.audio_status=result.issues.some(x=>x.kind==='silence')?'failed':'passed';
   }

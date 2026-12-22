@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
+import * as nodeModule from 'node:module';
 import { drawSourceFrameRange, sequenceGraph, selectedTracks, renderSequence, renderSequenceFrame, sequenceFileHash, waveform,
  renderSequenceCaptionFrame, subtitleLayoutForSequence, wrapSequenceSubtitle } from '../src/sequence.mjs';
 import { srtDocument } from '../src/sequence-encode.mjs';
@@ -63,6 +64,41 @@ test('portrait caption preview and movie write the same wrapped ASS without chan
  assert.match(ass,/^Style: P0,.*?,2\.16,1\.08,2,86,86,192,1$/m);
  assert.match(ass,/^Dialogue: .*一二三四五六七八九十甲乙\\N丙丁$/m);
  assert.match(await readFile(join(segment,'subtitles.ass'),'utf8'),/^Dialogue: .*一二三四五六七八九十甲乙\\N丙丁$/m);
+});
+
+test('repeated subtitle cues resolve unique families once and report each font file once',{timeout:120000},async t=>{
+ const {root,resources}=await realFixture();
+ const output_dir=await mkdtemp(join(root,'fonts-'));
+ // Observe the real resolver only for this isolated import, without changing the render API.
+ const target=import.meta.resolve('../src/sequence.mjs?subtitle-fonts');
+ const fonts=import.meta.resolve('../src/fonts.mjs');
+ const spy='data:text/javascript,'+encodeURIComponent(`
+  import {resolveFonts as resolve} from ${JSON.stringify(fonts)};
+  export {installedFonts} from ${JSON.stringify(fonts)};
+  export const calls=[];
+  export function resolveFonts(names){calls.push([...names]);return resolve(names);}
+ `);
+ const {calls,installedFonts}=await import(spy);
+ const hook=nodeModule.registerHooks?.({resolve(specifier,context,next){
+  if(context.parentURL===target&&specifier==='./fonts.mjs')return {url:spy,shortCircuit:true};
+  return next(specifier,context);
+ }});
+ let render;
+ try{({renderSequence:render}=await import(target));}finally{hook?.deregister();}
+ const catalog=await installedFonts(),families=[...new Set(catalog.map(f=>f.family))].slice(0,2);
+ assert.ok(families.length);
+ const sequence=seq(),names=[...families,families[0],families[0]];
+ sequence.tracks=[{id:'v',kind:'video',clips:[clip('v')]},{id:'sub',kind:'subtitle',
+  clips:names.map((font,i)=>({...clip('title-'+i),font,text:'Caption '+i,at:i*6,duration:6}))}];
+ const report=await render({sequence,resources,output_dir,content_version:'fonts'});
+ if(hook)assert.deepEqual(calls,[families]);
+ else t.diagnostic('Node lacks registerHooks, checking report and ASS without resolver call counts');
+ assert.deepEqual([...new Set(report.fonts.map(f=>f.family))],families);
+ const expectedFiles=new Set(catalog.filter(f=>families.includes(f.family)).map(f=>f.family+':'+f.sha256));
+ assert.equal(report.fonts.length,expectedFiles.size);
+ assert.deepEqual(new Set(report.fonts.map(f=>f.family+':'+f.sha256)),expectedFiles);
+ assert.deepEqual(JSON.parse(await readFile(join(output_dir,'program.json'))).fonts,report.fonts);
+ assert.equal((await readFile(join(output_dir,'subtitles.ass'),'utf8')).match(/^Dialogue:/gm).length,names.length);
 });
 
 test('code tracks compose pixels and parameter animation using video streams',()=>{
@@ -496,6 +532,43 @@ test('editable drawing FrameSource composites alpha with footage and sound on th
   await gpu.render({sequence:s,resources:[...resources,drawing],frame:10,content_version:'drawing-source'});const repeated=await gpu.render({sequence:s,resources:[...resources,drawing],frame:11,content_version:'drawing-source'});assert(repeated.diagnostics.source_cache_hits>0,'rational source clocks must reuse the same source frame');
  }finally{await gpu.close();}
  await writeFile(join(output,'verification.json'),JSON.stringify({report,center,outside,audio,still,still_ms:stillMs,movie_ms:movieMs,independent_source_fps:12,drawing_fps:24,sequence_fps:30},null,2));
+});
+
+test('basic inspection maps only expected streams in a single program pass and limits source checks to four',async()=>{
+ const video=[{start:0,end:2}];
+ const sources=Array.from({length:9},(_,i)=>({path:'voice-'+i,stream_index:2,source_start:0,source_end:2,timeline_start:0,timeline_end:2,speed:1}));
+ for(const [videoWindows,audioSources] of [[video,sources],[[],sources],[video,[]],[[],[]]]){
+  const program=[],checked=[];
+  let active=0,peak=0;
+  const run=async(_cmd,args)=>{
+   const path=args[args.indexOf('-i')+1];
+   if(path==='program'){
+    program.push(args);
+    return 'lavfi.black_start=0\nlavfi.silence_start=0.5\nlavfi.black_end=1\nlavfi.silence_end=2';
+   }
+   checked.push(path);
+   peak=Math.max(peak,++active);
+   await delay(path==='voice-0'?8:1);
+   active--;
+   return '';
+  };
+  const result=await inspectBasicQuality({path:'program',duration:2,videoWindows,audioSources},{run});
+  assert.equal(peak,audioSources.length?4:0);
+  assert.deepEqual(checked,audioSources.map(s=>s.path));
+  assert.equal(program.length,videoWindows.length||audioSources.length?1:0);
+  const args=program[0]??[];
+  assert.equal(args.some(a=>a.includes('blackdetect')),!!videoWindows.length);
+  assert.equal(args.some(a=>a.includes('silencedetect')),!!audioSources.length);
+  assert.deepEqual(args.flatMap((a,i)=>a==='-map'?[args[i+1]]:[]),[
+   ...(videoWindows.length?['0:v:0']:[]),...(audioSources.length?['0:a:0']:[])
+  ]);
+  assert.deepEqual(result.issues,[
+   ...(videoWindows.length?[{kind:'black',start:0,end:1}]:[]),
+   ...(audioSources.length?[{kind:'silence',start:.5,end:2}]:[])
+  ]);
+  assert.equal(result.video_status,videoWindows.length?'failed':'skipped');
+  assert.equal(result.audio_status,audioSources.length?'failed':'skipped');
+ }
 });
 
 test('program exposes FFmpeg basic inspection for an audible visible sequence',{timeout:120000},async()=>{
