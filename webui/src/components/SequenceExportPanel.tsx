@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, Button, Card, Form, InputNumber, Radio, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useProjectWorkspace } from '../projectWorkspace';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { desktopCommand, isDesktop } from '../desktop';
 import { timelineApi } from '../timelineApi';
 import { errorText, ValueSelect } from './ui';
@@ -11,7 +11,7 @@ import { SEQUENCE_EXPORT_PRESETS, sequenceExportRequest, type SequenceExportPres
 /** Sequence delivery controls on the export page. The program-native preset keeps the existing preview copy. */
 export function SequenceExportPanel() {
   const project = useProjectWorkspace();
-  const editor = useSequenceEditor();
+  const editor = useSequenceEditorState();
   const session = project.session;
   const timeline = useQuery({
     queryKey: ['timeline', session?.id, editor.projectId, editor.sequenceId, 'export-page'],

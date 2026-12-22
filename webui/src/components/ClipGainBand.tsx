@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent } from 'react';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import {
   GAIN_HANDLE, GAIN_LINE, dbToY, yToDb, effectiveKeyframes, interpolateGain,
   insertKeyframe, deleteKeyframe, moveKeyframe, shiftGain, formatGainDb, constantGainEffects, gainBandShowsHandles, type GainKeyframe
@@ -12,7 +12,7 @@ type Drag =
 
 /** Premiere-style gain rubber-band drawn over an audio clip. */
 export function ClipGainBand({clip,track,px,height}:{clip:TimelineClip;track:TimelineTrack;px:number;height:number}) {
-  const e=useSequenceEditor();
+  const e=useSequenceEditorState();
   const width=Math.max(3,clip.duration*px);
   const bandH=Math.max(12,height-20);
   const points=effectiveKeyframes(clip.effects);

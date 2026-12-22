@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Flex, Modal, Select, Space, Typography } from 'antd';
 import { setProjectSession } from './api';
@@ -7,6 +7,7 @@ import { pauseMediaPlayers } from './humanSession';
 import { projectApi } from './projectApi';
 import type { AvsDocument, AvsImport, ProjectResource, ProjectSession, ResourcePatch } from './projectContracts';
 import { useDesktopRuntimeStatus } from './components/DesktopRuntime';
+import { useEventConnectionStatus } from './useEvents';
 import { errorText } from './components/ui';
 
 type RecentProject = Pick<ProjectSession['recent'][number], 'path' | 'name'>;
@@ -80,7 +81,8 @@ export function ProjectWorkspaceProvider({ children }: { children: ReactNode }) 
       return next;
     },
   };
-  const workspace = useQuery({ ...workspaceQuery, enabled: ready, staleTime: 0, refetchInterval: busy ? false : 2000 });
+  const eventStatus = useEventConnectionStatus();
+  const workspace = useQuery({ ...workspaceQuery, enabled: ready, staleTime: 0, refetchInterval: busy ? false : eventStatus === 'connected' ? 10000 : 2000 });
   const recent = useQuery({
     queryKey: ['desktop-recent-projects', runtime?.data_directory],
     queryFn: () => desktopCommand<RecentProject[]>('recent_projects'),
@@ -258,7 +260,34 @@ export function ProjectWorkspaceProvider({ children }: { children: ReactNode }) 
     window.addEventListener('beforeunload', browserClose);
     return () => { window.removeEventListener('vac:request-exit', closeRequested); window.removeEventListener('vac:open-project', fileOpened); window.removeEventListener('beforeunload', browserClose); window.removeEventListener('vac:before-install', beforeInstall); };
   }, [session, localDirty, ready]);
-  return <ProjectContext.Provider value={{ session, resource, selectedId, busy, ready, recent: session?.recent ?? recent.data, recentError: recent.isError || (runtime?.status === 'fault' && !runtime.data_directory), pendingPath, openingPath, cancelOpen: () => setPendingPath(undefined), error: error || (workspace.error ? errorText(workspace.error) : ''), localDirty, selectResource, create, open, save, saveAs, close, recover, importFiles, exportScript, patchResource, relink, registerEditor, refresh, flushEditors, history, setWorkspaceState, rebindScript }}>
+  const cancelOpen = useCallback(() => setPendingPath(undefined), []);
+  const actionsRef = useRef({ selectResource, create, open, save, saveAs, close, recover, importFiles, exportScript, patchResource, relink, refresh, flushEditors, history, setWorkspaceState, rebindScript });
+  actionsRef.current = { selectResource, create, open, save, saveAs, close, recover, importFiles, exportScript, patchResource, relink, refresh, flushEditors, history, setWorkspaceState, rebindScript };
+  const stableActions = useMemo(() => ({
+    selectResource: (id: string) => actionsRef.current.selectResource(id),
+    create: () => actionsRef.current.create(),
+    open: (path?: string) => actionsRef.current.open(path),
+    save: () => actionsRef.current.save(),
+    saveAs: () => actionsRef.current.saveAs(),
+    close: () => actionsRef.current.close(),
+    recover: (value: ProjectSession['recoveries'][number]) => actionsRef.current.recover(value),
+    importFiles: () => actionsRef.current.importFiles(),
+    exportScript: (id?: string) => actionsRef.current.exportScript(id),
+    patchResource: (id: string, patch: ResourcePatch) => actionsRef.current.patchResource(id, patch),
+    relink: (id: string) => actionsRef.current.relink(id),
+    refresh: () => actionsRef.current.refresh(),
+    flushEditors: () => actionsRef.current.flushEditors(),
+    history: (action: 'undo' | 'redo') => actionsRef.current.history(action),
+    setWorkspaceState: (state: Record<string, unknown>) => actionsRef.current.setWorkspaceState(state),
+    rebindScript: (script: string) => actionsRef.current.rebindScript(script),
+  }), []);
+  const workspaceErrorText = error || (workspace.error ? errorText(workspace.error) : '');
+  const recentList = session?.recent ?? recent.data;
+  const recentError = recent.isError || (runtime?.status === 'fault' && !runtime.data_directory);
+  const contextValue = useMemo<ProjectWorkspaceValue>(() => ({
+    session, resource, selectedId, busy, ready, recent: recentList, recentError, pendingPath, openingPath, cancelOpen, error: workspaceErrorText, localDirty, registerEditor, ...stableActions,
+  }), [session, resource, selectedId, busy, ready, recentList, recentError, pendingPath, openingPath, cancelOpen, workspaceErrorText, localDirty, registerEditor, stableActions]);
+  return <ProjectContext.Provider value={contextValue}>
     {children}
     <Modal title="关联脚本素材" open={Boolean(binding)} onCancel={() => { binding?.resolve(); setBinding(undefined); }}
       footer={<Space><Button onClick={() => { binding?.resolve(); setBinding(undefined); }}>取消</Button><Button disabled={!binding?.path} onClick={() => { binding?.resolve({ path: binding.path, script_only: true }); setBinding(undefined); }}>仅导入脚本</Button><Button type="primary" disabled={!Object.values(bindingIDs).some(Boolean) && !Object.values(bindingFiles).some(Boolean)} onClick={() => { binding?.resolve({ path: binding.path, bindings: bindingIDs, files: bindingFiles }); setBinding(undefined); }}>关联并导入</Button></Space>}>

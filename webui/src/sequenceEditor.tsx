@@ -7,14 +7,15 @@ import { timelineApi } from './timelineApi';
 import type { ProgramPlayer } from './programPlayback';
 import { projectApi } from './projectApi';
 import { desktopCommand, isDesktop } from './desktop';
+import { useEventConnectionStatus } from './useEvents';
 import { errorText } from './components/ui';
 import { activeTracks, frameLabel, fpsValue, linkedSelection, mediaTime, omitsLinkedPartner, type TimelineOperation, type TimelineClip, type TimelineTrack, type TimelineView, type SequencePreview, type TimelineMarker, type SequenceFrameDiagnostics, type SequencePlayback } from './timelineContracts';
 
-interface EditorContext {
+export interface EditorStateContext {
  playback:RefObject<ProgramPlayer|null>; playbackPlan?:SequencePlayback; playbackReady:boolean; playbackMeter:HTMLMediaElement|null; setPlaybackMeter:(media:HTMLMediaElement|null)=>void; setPlaybackReady:(value:boolean)=>void; playbackError:(error:unknown)=>void; playbackAttempt:number;
  active:boolean; projectId:string; sequenceId:string; view?:TimelineView; loading:boolean; error:string; pending:boolean;
  selected:string[]; select:(ids:string[],separate?:boolean)=>void; selectedTrack:string; setSelectedTrack:(id:string)=>void;
- head:number; setHead:(frame:number,seek?:boolean)=>void; zoom:number; setZoom:(value:number)=>void; snap:boolean; setSnap:(value:boolean)=>void; tool:'select'|'razor'; setTool:(tool:'select'|'razor')=>void;
+ headRef:RefObject<number>; setHead:(frame:number,seek?:boolean)=>void; zoom:number; setZoom:(value:number)=>void; snap:boolean; setSnap:(value:boolean)=>void; tool:'select'|'razor'; setTool:(tool:'select'|'razor')=>void;
  command:(operations:TimelineOperation[],label:string)=>Promise<void>; switchSequence:(id:string)=>void; manageSequence:(action:string,id?:string)=>Promise<void>;
  marker:(kind?:'point'|'in'|'out',source?:boolean)=>void; addResource:(id:string,track?:string,at?:number,mode?:string)=>Promise<void>;
  copy:(cut?:boolean,ids?:string[])=>void; paste:()=>Promise<void>; remove:(ripple?:boolean)=>Promise<void>; split:()=>Promise<void>;
@@ -22,9 +23,11 @@ interface EditorContext {
  preview?:SequencePreview; previewURL?:string; framePreviewURL?:string; framePreviewDiagnostics?:SequenceFrameDiagnostics; framePreviewLoading:boolean; inspectFrame:()=>void; inspectingFrame:boolean; inspectFrameError:boolean; previewLoading:boolean; previewError:string; refreshPreview:()=>void; exportVideo:()=>Promise<void>;
  exportStatus:ExportStatus; dismissExport:()=>void;
 }
+interface EditorContext extends EditorStateContext { head:number; }
 export interface ExportStatus { active:boolean; percent:number; label:string; error:string }
 const idleExport:ExportStatus={active:false,percent:0,label:'',error:''};
-const Context=createContext<EditorContext|null>(null);
+const StateContext=createContext<EditorStateContext|null>(null);
+const HeadContext=createContext<number>(0);
 type ClipboardTrack={kind:TimelineTrack['kind'];offset:number;clips:TimelineClip[]};
 type SequenceUI={head:number;zoom:number};
 export function timelineKeyAllowed(target:EventTarget|null) {return !(target instanceof HTMLElement)||!target.closest('input,textarea,select,[contenteditable=true],[role=combobox],[role=listbox],[role=menu],[role=slider],[role=tab],.ant-modal');}
@@ -35,12 +38,14 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  const [wantedSequence,setWantedSequence]=useState('');
  const sequenceId=doc?.sequences?.some(s=>s.id===wantedSequence)?wantedSequence:doc?.sequences?.find(s=>s.id===doc.workspace.active_sequence)?.id ?? doc?.sequences?.[0]?.id ?? '';
  const key=['timeline',session?.id,projectId,sequenceId];
- const query=useQuery({queryKey:key,queryFn:({signal})=>timelineApi.get(projectId,sequenceId,signal),enabled:!!sequenceId && active,refetchInterval:active?1500:false});
+ const eventStatus=useEventConnectionStatus();
+ const query=useQuery({queryKey:key,queryFn:({signal})=>timelineApi.get(projectId,sequenceId,signal),enabled:!!sequenceId && active,refetchInterval:active?(eventStatus==='connected'?10000:1500):false});
  const view=query.data,sequence=view?.sequence;
  const [selected,setSelected]=useState<string[]>([]),[selectedTrack,setSelectedTrack]=useState('');
  const [localUI,setLocalUI]=useState<{session:string;states:Record<string,SequenceUI>}>({session:'',states:{}}),[snap,setSnap]=useState(true),[tool,setTool]=useState<'select'|'razor'>('select');
  const states=localUI.session===session?.id?localUI.states:{},savedStates=doc?.workspace.sequence_states as Record<string,SequenceUI>|undefined;
  const position=states[sequenceId] ?? savedStates?.[sequenceId] ?? {head:0,zoom:60},head=position.head,zoom=position.zoom;
+ const headRef=useRef(head);headRef.current=head;
  const updatePosition=(patch:Partial<SequenceUI>)=>setLocalUI(previous=>{const current=previous.session===session?.id?previous.states:{};return {session:session?.id??'',states:{...current,[sequenceId]:{...(current[sequenceId]??savedStates?.[sequenceId]??{head:0,zoom:60}),...patch}}};});
  const setZoom=(value:number)=>updatePosition({zoom:value});
  const [pending,setPending]=useState(false),[error,setError]=useState(''),[settled,setSettled]=useState({scope:'',version:''}),[exportStatus,setExportStatus]=useState<ExportStatus>(idleExport);
@@ -57,7 +62,7 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  useEffect(()=>{const rate=sequence?fpsValue(sequence.fps):0,previous=headRate.current;if(previous.session===session?.id&&previous.id===sequenceId&&previous.rate>0&&rate>0&&rate!==previous.rate)updatePosition({head:Math.round(head*rate/previous.rate)});headRate.current={session:session?.id,id:sequenceId,rate};},[session?.id,sequenceId,sequence?.fps.num,sequence?.fps.den]);
  useEffect(()=>{clipboard.current=[];setWantedSequence('');},[session?.id]);
  const [inspectIdentity,setInspectIdentity]=useState('');
- const setHead=(value:number,seek=true)=>{const frame=Math.max(0,Math.round(value));updatePosition({head:frame});if(seek&&sequence){setInspectIdentity('');if(playback.current)playback.current.seek(frame/fpsValue(sequence.fps));else if(program.current)program.current.currentTime=frame/fpsValue(sequence.fps);}};
+ const setHead=(value:number,seek=true)=>{const frame=Math.max(0,Math.round(value));headRef.current=frame;updatePosition({head:frame});if(seek&&sequence){setInspectIdentity('');if(playback.current)playback.current.seek(frame/fpsValue(sequence.fps));else if(program.current)program.current.currentTime=frame/fpsValue(sequence.fps);}};
  useEffect(()=>{
   stopEditorPlayers();setSelected([]);setSelectedTrack('');setError('');currentSequence.current=sequenceId;
   return ()=>{stopEditorPlayers();void client.cancelQueries({queryKey:['timeline',session?.id,projectId,sequenceId]});void client.cancelQueries({queryKey:['sequence-preview',session?.id,projectId,sequenceId]});void client.cancelQueries({queryKey:['sequence-frame',session?.id,projectId,sequenceId]});if(active&&session?.id&&sequenceId)void timelineApi.releaseFrame(projectId,sequenceId,session.id).catch(()=>{});};
@@ -120,17 +125,20 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
   catch(reason){setError(errorText(reason));void query.refetch();throw reason;}
   finally{busy.current=false;setPending(false);}
  };
- const persistUI=()=>project.setWorkspaceState({active_sequence:sequenceId,sequence_states:{...savedStates,...states}});
+ const uiStatesRef=useRef({savedStates,states});uiStatesRef.current={savedStates,states};
+ const persistUI=()=>project.setWorkspaceState({active_sequence:sequenceId,sequence_states:{...uiStatesRef.current.savedStates,...uiStatesRef.current.states}});
+ const persistUIRef=useRef(persistUI);persistUIRef.current=persistUI;
  const persisted=(doc?.workspace.sequence_states as Record<string,{head:number;zoom:number}> | undefined)?.[sequenceId];
- useEffect(()=>project.registerEditor('sequence-ui',{dirty:!!sequenceId&&active&&((persisted?.head??0)!==head||(persisted?.zoom??60)!==zoom),flush:persistUI}),[sequenceId,head,zoom,persisted?.head,persisted?.zoom,session?.id,active]);
- const switchSequence=(id:string)=>{if(id===sequenceId)return;void project.flushEditors().then(async()=>{await persistUI();stopEditorPlayers();setWantedSequence(id);await project.setWorkspaceState({active_sequence:id,sequence_states:{...savedStates,...states}});}).catch(reason=>setError(errorText(reason)));};
+ const uiDirty=!!sequenceId&&active&&((persisted?.head??0)!==head||(persisted?.zoom??60)!==zoom);
+ useEffect(()=>project.registerEditor('sequence-ui',{dirty:uiDirty,flush:()=>persistUIRef.current()}),[sequenceId,uiDirty,session?.id,active,project.registerEditor]);
+ const switchSequence=(id:string)=>{if(id===sequenceId)return;void project.flushEditors().then(async()=>{await persistUIRef.current();stopEditorPlayers();setWantedSequence(id);await project.setWorkspaceState({active_sequence:id,sequence_states:{...uiStatesRef.current.savedStates,...uiStatesRef.current.states}});}).catch(reason=>setError(errorText(reason)));};
  const manageSequence=async(action:string,id?:string)=>{
   if(!session)return;try{await project.flushEditors();const current=await projectApi.workspace();
   const next=await timelineApi.manage(projectId,{session:current.id,expected_revision:current.revision,idempotency_key:crypto.randomUUID(),action,sequence_id:id});
   await project.refresh();if(action!=='delete')setWantedSequence(next.document?.sequences.at(-1)?.id ?? '');
   }catch(reason){setError(errorText(reason));throw reason;}
  };
- const addResource=async(id:string,track?:string,at=head,mode='overwrite')=>{
+ const addResource=async(id:string,track?:string,at=headRef.current,mode='overwrite')=>{
   if(!sequence)return;const resource=doc?.resources.find(r=>r.id===id);if(!resource)throw Error('资源不属于当前工程');
   const kind=resource.draw_source?'code':resource.kind==='audio'?'audio':resource.kind==='subtitle'?'subtitle':'video';
   const target=track?sequence.tracks.find(t=>t.id===track):sequence.tracks.find(t=>t.id===selectedTrack&&t.kind===kind&&!t.locked) ?? sequence.tracks.find(t=>t.kind===kind && !t.locked && !t.group_id);
@@ -138,12 +146,12 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
   await command([{type:'clip.insert',resource_id:id,track_id:target?.id,at,mode}],'拖入资源');
  };
  const marker=(kind:'point'|'in'|'out'='point',isSource=false)=>{
-  if(!sequence)return;let notes=`${kind==='in'?'入点':kind==='out'?'出点':'标记'} ${frameLabel(head,sequence.fps)}`,locked=false;
+  if(!sequence)return;const currentHead=headRef.current;let notes=`${kind==='in'?'入点':kind==='out'?'出点':'标记'} ${frameLabel(currentHead,sequence.fps)}`,locked=false;
   modal.confirm({title:isSource?'添加素材标记':'添加时间线标记',content:<Space direction="vertical" style={{width:'100%'}}><span>备注就是脚本识别名，可用 {'{@识别名}'} 引用。</span><Input aria-label="标记备注" defaultValue={notes} onChange={event=>{notes=event.target.value;}}/>{!isSource&&<Checkbox onChange={event=>{locked=event.target.checked;}}>锁定绝对时码</Checkbox>}</Space>,onOk:async()=>{
    const selectedClip=sequence.tracks.flatMap(t=>t.clips).find(c=>selected.includes(c.id));const resource=isSource ? doc?.resources.find(r=>r.id===(selectedClip?.resource_id ?? project.resource?.id)):undefined;
-   const time=isSource?(source.current&&resource&&source.current.dataset.resourceId===resource.id ? source.current.currentTime : (selectedClip ? selectedClip.source_in.value/selectedClip.source_in.scale + (head-selectedClip.at)/fpsValue(sequence.fps)*selectedClip.speed : 0)):undefined;
+   const time=isSource?(source.current&&resource&&source.current.dataset.resourceId===resource.id ? source.current.currentTime : (selectedClip ? selectedClip.source_in.value/selectedClip.source_in.scale + (currentHead-selectedClip.at)/fpsValue(sequence.fps)*selectedClip.speed : 0)):undefined;
    if(isSource && !resource)throw Error('请选择源素材');
-   const value:TimelineMarker={id:'',notes,kind,frame:head,locked,...(time!==undefined?{source_time:mediaTime(time)}:{})};
+   const value:TimelineMarker={id:'',notes,kind,frame:currentHead,locked,...(time!==undefined?{source_time:mediaTime(time)}:{})};
    await command([{type:'marker.add',marker:value,resource_id:resource?.id}],'添加标记');
   }});
  };
@@ -156,12 +164,12 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
  };
  const paste=async()=>{
   if(!sequence || !clipboard.current.length)return;const operations:TimelineOperation[]=[],links=new Map<string,string>();
-  const ratio=fpsValue(sequence.fps)/clipboardRate.current,frame=(v:number)=>Math.round(v*ratio);
-  for(const row of clipboard.current){const tracks=sequence.tracks.filter(t=>t.kind===row.kind && !t.group_id),target=tracks[row.offset];if(!target)throw Error('请先创建足够的对应轨道，粘贴未执行');operations.push({type:'clip.paste',track_id:target.id,at:head,clips:row.clips.map(c=>{if(c.link_id&&!links.has(c.link_id))links.set(c.link_id,crypto.randomUUID());return {...c,at:frame(c.at),duration:Math.max(1,frame(c.duration)),effects:{...c.effects,fade_in:frame(c.effects.fade_in),fade_out:frame(c.effects.fade_out),transition:frame(c.effects.transition),from_frame:c.effects.from_frame===undefined?undefined:frame(c.effects.from_frame),to_frame:c.effects.to_frame===undefined?undefined:frame(c.effects.to_frame)},link_id:c.link_id?links.get(c.link_id):undefined};})});}
+  const ratio=fpsValue(sequence.fps)/clipboardRate.current,frame=(v:number)=>Math.round(v*ratio),currentHead=headRef.current;
+  for(const row of clipboard.current){const tracks=sequence.tracks.filter(t=>t.kind===row.kind && !t.group_id),target=tracks[row.offset];if(!target)throw Error('请先创建足够的对应轨道，粘贴未执行');operations.push({type:'clip.paste',track_id:target.id,at:currentHead,clips:row.clips.map(c=>{if(c.link_id&&!links.has(c.link_id))links.set(c.link_id,crypto.randomUUID());return {...c,at:frame(c.at),duration:Math.max(1,frame(c.duration)),effects:{...c.effects,fade_in:frame(c.effects.fade_in),fade_out:frame(c.effects.fade_out),transition:frame(c.effects.transition),from_frame:c.effects.from_frame===undefined?undefined:frame(c.effects.from_frame),to_frame:c.effects.to_frame===undefined?undefined:frame(c.effects.to_frame)},link_id:c.link_id?links.get(c.link_id):undefined};})});}
   await command(operations,'粘贴片段');
  };
  const remove=(ripple=true)=>command([{type:'clip.delete',clip_ids:selected,mode:ripple?'ripple':'delete',unlinked:!!sequence&&omitsLinkedPartner(sequence,selected)}],ripple?'波纹删除':'删除留空隙');
- const split=()=>{const ids=selected.length?selected:sequence?.tracks.flatMap(t=>t.clips).filter(c=>c.at<head&&c.at+c.duration>head).map(c=>c.id);return command([{type:'clip.split',clip_ids:ids,at:head,unlinked:!!sequence&&!!ids&&omitsLinkedPartner(sequence,ids)}],'分割片段');};
+ const split=()=>{const currentHead=headRef.current,ids=selected.length?selected:sequence?.tracks.flatMap(t=>t.clips).filter(c=>c.at<currentHead&&c.at+c.duration>currentHead).map(c=>c.id);return command([{type:'clip.split',clip_ids:ids,at:currentHead,unlinked:!!sequence&&!!ids&&omitsLinkedPartner(sequence,ids)}],'分割片段');};
  const play=()=>{setInspectIdentity('');if(playback.current){const next=!playing;playback.current.toggle();setPlaying(next);return;}const media=program.current;if(!media || (!preview&&playbackPlan?.mode!=='cached'))return;if(media.paused){void media.play().then(()=>setPlaying(true)).catch(reason=>{setPlaying(false);setError(errorText(reason));});}else{media.pause();setPlaying(false);}};
  const exportVideo=async()=>{
   try{
@@ -193,21 +201,25 @@ export function SequenceEditorProvider({active,children}:{active:boolean;childre
    throw reason;
   }
  };
+ const shortcutActions=useRef({command,copy,paste,split,setTool,marker,play,setHead,remove});
+ shortcutActions.current={command,copy,paste,split,setTool,marker,play,setHead,remove};
  useEffect(()=>{
   if(!active)return;
-  const dispatch=(commandName:string)=>{const actions:Record<string,()=>unknown>={undo:()=>command([{type:'history.undo'}],'撤销'),redo:()=>command([{type:'history.redo'}],'重做'),copy:()=>copy(),cut:()=>copy(true),paste};const result=actions[commandName]?.();if(result instanceof Promise)void result.catch(()=>{});};
+  const dispatch=(commandName:string)=>{const current=shortcutActions.current;const actions:Record<string,()=>unknown>={undo:()=>current.command([{type:'history.undo'}],'撤销'),redo:()=>current.command([{type:'history.redo'}],'重做'),copy:()=>current.copy(),cut:()=>current.copy(true),paste:()=>current.paste()};const result=actions[commandName]?.();if(result instanceof Promise)void result.catch(()=>{});};
   const onMenu=(event:Event)=>{if(event.defaultPrevented||!focused.current)return;event.preventDefault();dispatch((event as CustomEvent<string>).detail);};
   const onKey=(event:KeyboardEvent)=>{
    if(event.defaultPrevented || event.isComposing || !timelineKeyAllowed(event.target) || !focused.current || [...document.querySelectorAll<HTMLElement>('.ant-modal-wrap,.script-completion')].some(el=>el.getClientRects().length>0))return;
-   const key=event.key.toLowerCase(),ctrl=event.ctrlKey||event.metaKey;let action:(()=>unknown)|undefined;
+   const key=event.key.toLowerCase(),ctrl=event.ctrlKey||event.metaKey,current=shortcutActions.current;let action:(()=>unknown)|undefined;
    if(!ctrl&&[' ','arrowleft','arrowright'].includes(key)&&event.target instanceof HTMLElement&&event.target.closest('button,a[href]'))return;
-   if(ctrl){if(key==='k')action=split;else if(['c','v','x','z','y'].includes(key))action=()=>dispatch(key==='c'?'copy':key==='v'?'paste':key==='x'?'cut':key==='y'||event.shiftKey?'redo':'undo');}
-   else if(key==='v')action=()=>setTool('select');else if(key==='c')action=()=>setTool('razor');else if(key==='m')action=()=>marker();else if(key==='i'||key==='o')action=()=>marker(key==='i'?'in':'out');else if(key===' ')action=play;else if(key==='arrowleft'||key==='arrowright')action=()=>setHead(head+(key==='arrowright'?1:-1));else if(key==='delete'||key==='backspace')action=()=>remove(!event.shiftKey);
+   if(ctrl){if(key==='k')action=current.split;else if(['c','v','x','z','y'].includes(key))action=()=>dispatch(key==='c'?'copy':key==='v'?'paste':key==='x'?'cut':key==='y'||event.shiftKey?'redo':'undo');}
+   else if(key==='v')action=()=>current.setTool('select');else if(key==='c')action=()=>current.setTool('razor');else if(key==='m')action=()=>current.marker();else if(key==='i'||key==='o')action=()=>current.marker(key==='i'?'in':'out');else if(key===' ')action=current.play;else if(key==='arrowleft'||key==='arrowright')action=()=>current.setHead(headRef.current+(key==='arrowright'?1:-1));else if(key==='delete'||key==='backspace')action=()=>current.remove(!event.shiftKey);
    if(action){event.preventDefault();const result=action();if(result instanceof Promise)void result.catch(()=>{});}
   };
   window.addEventListener('keydown',onKey);window.addEventListener('vac:edit-command',onMenu);return()=>{window.removeEventListener('keydown',onKey);window.removeEventListener('vac:edit-command',onMenu);};
- });
- const value:EditorContext=useMemo(()=>({playback,playbackPlan,playbackReady,playbackMeter,setPlaybackMeter,setPlaybackReady,playbackError,playbackAttempt,active,projectId,sequenceId,view,loading:query.isPending,error:error || (query.error?errorText(query.error):''),pending,selected,select,selectedTrack,setSelectedTrack,head,setHead,zoom,setZoom,snap,setSnap,tool,setTool,command,switchSequence,manageSequence,marker,addResource,copy,paste,remove,split,program,source,play,playing,setPlaying,preview,framePreviewURL,framePreviewDiagnostics:framePreviewURL?frameQuery.data?.diagnostics:undefined,framePreviewLoading,inspectFrame,inspectingFrame,inspectFrameError:inspectingFrame&&frameQuery.isError,previewURL:playbackPlan?.mode==='cached'?timelineApi.previewURL(projectId,sequenceId,playbackPlan.content_version):preview?timelineApi.previewURL(projectId,sequenceId,preview.content_version):undefined,previewLoading:nonempty&&!sourceUnavailable&&(playbackPlan?!playbackReady:!preview&&!previewQuery.isError),previewError:sourceUnavailable?'源素材缺失或发生变化，请在资源管理重新定位或确认后更新预览。':previewQuery.error?errorText(previewQuery.error):'',refreshPreview:()=>{setError('');setLegacyVersion('');setFallbackVersion('');setPlaybackAttempt(value=>value+1);void playbackQuery.refetch();void client.invalidateQueries({queryKey:previewKey});void client.invalidateQueries({queryKey:frameKey});},exportVideo,exportStatus,dismissExport}),[playbackPlan,playbackReady,playing,playbackMeter,playbackAttempt,active,projectId,sequenceId,view,query.isPending,query.error,error,pending,selected,selectedTrack,head,zoom,snap,tool,preview,framePreviewURL,frameQuery.data?.diagnostics,framePreviewLoading,inspectingFrame,frameQuery.isError,identity,previewQuery.isFetching,previewQuery.error,previewSettled,sourceUnavailable,project,exportStatus]);
- return <Context.Provider value={value}>{children}</Context.Provider>;
+ },[active]);
+ const stateValue:EditorStateContext=useMemo(()=>({playback,playbackPlan,playbackReady,playbackMeter,setPlaybackMeter,setPlaybackReady,playbackError,playbackAttempt,active,projectId,sequenceId,view,loading:query.isPending,error:error || (query.error?errorText(query.error):''),pending,selected,select,selectedTrack,setSelectedTrack,headRef,setHead,zoom,setZoom,snap,setSnap,tool,setTool,command,switchSequence,manageSequence,marker,addResource,copy,paste,remove,split,program,source,play,playing,setPlaying,preview,framePreviewURL,framePreviewDiagnostics:framePreviewURL?frameQuery.data?.diagnostics:undefined,framePreviewLoading,inspectFrame,inspectingFrame,inspectFrameError:inspectingFrame&&frameQuery.isError,previewURL:playbackPlan?.mode==='cached'?timelineApi.previewURL(projectId,sequenceId,playbackPlan.content_version):preview?timelineApi.previewURL(projectId,sequenceId,preview.content_version):undefined,previewLoading:nonempty&&!sourceUnavailable&&(playbackPlan?!playbackReady:!preview&&!previewQuery.isError),previewError:sourceUnavailable?'源素材缺失或发生变化，请在资源管理重新定位或确认后更新预览。':previewQuery.error?errorText(previewQuery.error):'',refreshPreview:()=>{setError('');setLegacyVersion('');setFallbackVersion('');setPlaybackAttempt(value=>value+1);void playbackQuery.refetch();void client.invalidateQueries({queryKey:previewKey});void client.invalidateQueries({queryKey:['sequence-frame',session?.id,projectId,sequenceId,view?.content_version]});},exportVideo,exportStatus,dismissExport}),[playbackPlan,playbackReady,playing,playbackMeter,playbackAttempt,active,projectId,sequenceId,view,query.isPending,query.error,error,pending,selected,selectedTrack,zoom,snap,tool,preview,framePreviewURL,frameQuery.data?.diagnostics,framePreviewLoading,inspectingFrame,frameQuery.isError,identity,previewQuery.isError,previewQuery.error,previewSettled,sourceUnavailable,project,exportStatus]);
+ return <StateContext.Provider value={stateValue}><HeadContext.Provider value={head}>{children}</HeadContext.Provider></StateContext.Provider>;
 }
-export function useSequenceEditor(){const context=useContext(Context);if(!context)throw Error('序列编辑器尚未初始化');return context;}
+export function useSequenceEditorState(){const context=useContext(StateContext);if(!context)throw Error('序列编辑器尚未初始化');return context;}
+export function useSequenceHead(){return useContext(HeadContext);}
+export function useSequenceEditor():EditorContext{const state=useSequenceEditorState(),head=useSequenceHead();return useMemo(()=>({...state,head}),[state,head]);}

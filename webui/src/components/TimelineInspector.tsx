@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Card, Checkbox, ColorPicker, Descriptions, Divider, Empty, Flex, Input, InputNumber, Select, Space, Tag, Typography } from 'antd';
 import { useProjectWorkspace } from '../projectWorkspace';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { frameLabel, fpsValue, timeSeconds, type TimelineClip, type TimelineMarker, type ClipEffects } from '../timelineContracts';
 import { constantGainEffects } from '../gainEnvelope';
 import { CLIP_VIDEO, normalizeClipHex, presetSelected, VIDEO_CLIP_PRESETS } from '../clipColor';
@@ -10,7 +10,7 @@ import { ResourceInspector } from './ResourceInspector';
 import { api } from '../api';
 
 function MarkerRow({marker,resourceId}:{marker:TimelineMarker;resourceId?:string}) {
- const e=useSequenceEditor(),[notes,setNotes]=useState(marker.notes),[frame,setFrame]=useState(marker.frame);
+ const e=useSequenceEditorState(),[notes,setNotes]=useState(marker.notes),[frame,setFrame]=useState(marker.frame);
  useEffect(()=>{setNotes(marker.notes);setFrame(marker.frame);},[marker.id,marker.notes,marker.frame]);
  const update=(patch:Partial<TimelineMarker>)=>void e.command([{type:'marker.update',marker_id:marker.id,resource_id:resourceId,marker:{...marker,...patch}}],'修改标记及绑定引用').catch(()=>{});
  return <div className="marker-row"><Input aria-label={`标记备注 ${marker.id}`} value={notes} onChange={event=>setNotes(event.target.value)} onBlur={()=>{if(notes!==marker.notes)update({notes});}} onPressEnter={()=>{if(notes!==marker.notes)update({notes});}}/>
@@ -21,7 +21,7 @@ function MarkerRow({marker,resourceId}:{marker:TimelineMarker;resourceId?:string
  </div>;
 }
 function ClipProperties({clip,trackId}:{clip:TimelineClip;trackId:string}) {
- const e=useSequenceEditor(),s=e.view!.sequence,[effects,setEffects]=useState<ClipEffects>(clip.effects),[speed,setSpeed]=useState(clip.speed),[at,setAt]=useState(clip.at),[duration,setDuration]=useState(clip.duration),[target,setTarget]=useState(trackId),[name,setName]=useState(clip.name),[text,setText]=useState(clip.text ?? '');
+ const e=useSequenceEditorState(),s=e.view!.sequence,[effects,setEffects]=useState<ClipEffects>(clip.effects),[speed,setSpeed]=useState(clip.speed),[at,setAt]=useState(clip.at),[duration,setDuration]=useState(clip.duration),[target,setTarget]=useState(trackId),[name,setName]=useState(clip.name),[text,setText]=useState(clip.text ?? '');
  useEffect(()=>{setEffects(clip.effects);setSpeed(clip.speed);setAt(clip.at);setDuration(clip.duration);setTarget(trackId);setName(clip.name);setText(clip.text ?? '');},[clip.id,s.revision]);
  const rate=fpsValue(s.fps),track=s.tracks.find(t=>t.id===trackId)!,locked=track.locked;
  const [font,setFont]=useState(clip.font),[fontSize,setFontSize]=useState(clip.font_size||36);
@@ -64,7 +64,7 @@ function ClipProperties({clip,trackId}:{clip:TimelineClip;trackId:string}) {
  </>;
 }
 export function TimelineInspector() {
- const e=useSequenceEditor(),p=useProjectWorkspace(),s=e.view?.sequence;
+ const e=useSequenceEditorState(),p=useProjectWorkspace(),s=e.view?.sequence;
  const track=s?.tracks.find(t=>t.clips.some(c=>e.selected.includes(c.id))),clip=track?.clips.find(c=>e.selected.includes(c.id));
  const resource=p.session?.document?.resources.find(r=>r.id===clip?.resource_id) ?? p.resource;
  return <div className="timeline-inspector" tabIndex={-1}>

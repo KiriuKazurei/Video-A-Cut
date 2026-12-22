@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -664,7 +665,7 @@ def _narrate_script(ctx: StageContext) -> dict:
     edl.update(video=[], game_audio=[], narration=[], voice=[], subtitle=[], scenes=[])
     local_sources = ctx.out_dir/'script-sources'
     local_sources.mkdir()
-    generated, cursor = {}, 0.
+    generated, copied_sources, cursor = {}, {}, 0.
     paragraphs = workbench['document']['paragraphs']
     for index, segment in enumerate(segments):
         ref = snapshot['sources'][segment['media_id']]
@@ -674,10 +675,14 @@ def _narrate_script(ctx: StageContext) -> dict:
         span = segment['end']-segment['start']
         if not math.isfinite(span) or not .1 <= span <= 120:
             raise StageFailure('fixed script source window is invalid')
-        key = f'__script_media_{index}'
-        local_source = local_sources/(str(index)+path.suffix)
-        shutil.copy2(path, local_source)
-        generated[key] = local_source
+        key = copied_sources.get(path)
+        if key is None:
+            source_index = len(copied_sources)
+            key = f'__script_media_{source_index}'
+            local_source = local_sources/(str(source_index)+path.suffix)
+            shutil.copy2(path, local_source)
+            generated[key] = local_source
+            copied_sources[path] = key
         edl['video'].append({'id': f'v{index+1}', 'src': key, 'in': segment['start'],
                              'out': segment['end'], 'timeline_in': cursor})
         edl['game_audio'].append({'src': key, 'in': segment['start'], 'out': segment['end'],
@@ -786,10 +791,16 @@ def tts(ctx: StageContext) -> dict:
             if voice_config and external_service(line_settings) and not voice_config.get('accept_external'):
                 raise StageFailure('fixed script voice has no external consent')
             raw = Path(tmp) / f"{line['id']}.wav"
+            synthesized = False
             try:
-                synthesize(line["text"], raw, line_settings, ctx.tools, legacy=not voice_config and ctx.tts_settings is None)
+                synth = synthesize(line["text"], raw, line_settings, ctx.tools, legacy=not voice_config and ctx.tts_settings is None)
                 src_args = ["-i", str(raw)]
-                duration = ctx.tools.duration(raw)
+                dur = synth.get("duration_seconds") if isinstance(synth, dict) else None
+                if type(dur) in (int, float) and math.isfinite(dur) and dur > 0:
+                    duration = float(dur)
+                else:
+                    duration = ctx.tools.duration(raw)
+                synthesized = True
             except (StageFailure, TTSError) as err:
                 if not ctx.tools.allow_test_tone:
                     raise StageFailure(str(err)) from err
@@ -801,9 +812,20 @@ def tts(ctx: StageContext) -> dict:
             if samples <= 0 or samples > window_samples:
                 raise StageFailure(f"narration {line['id']} speech duration {duration:.3f}s exceeds window {span:.3f}s")
             final = voice_dir / f"{line['id']}.wav"
-            ctx.tools.run([ctx.tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *src_args,
-                            "-af", f"aresample={rate},apad,atrim=end_sample={samples}",
-                           "-ar", str(rate), "-ac", "2", "-c:a", "pcm_s16le", str(final)])
+            reused = False
+            if synthesized and raw.is_file():
+                try:
+                    with wave.open(str(raw), "rb") as audio:
+                        if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth(), audio.getnframes()) == (rate, 2, 2, samples):
+                            reused = True
+                except (wave.Error, OSError):
+                    reused = False
+            if reused:
+                shutil.move(str(raw), str(final))
+            else:
+                ctx.tools.run([ctx.tools.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *src_args,
+                               "-af", f"aresample={rate},apad,atrim=end_sample={samples}",
+                               "-ar", str(rate), "-ac", "2", "-c:a", "pcm_s16le", str(final)])
             key = f"__gen_voice_{i}"
             generated[key] = final
             voice.append({"id": line["id"].replace("nar", "vo"), "src": key, "start": line["start"]+offset,

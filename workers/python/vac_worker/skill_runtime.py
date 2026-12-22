@@ -1,5 +1,6 @@
 """Bounded media and model tools. Only Go supplies local source/output paths."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import urllib.request
 import uuid
 import wave
@@ -38,6 +40,32 @@ def run(args, timeout=120):
 
 def finite(value, minimum, maximum):
     return type(value) in (int, float) and math.isfinite(value) and minimum <= value <= maximum
+
+
+def _run_bounded(items, worker, max_workers=4):
+    if len(items) <= 1:
+        return [worker(item) for item in items]
+    stop = threading.Event()
+    def guarded(item):
+        if stop.is_set():
+            return None
+        try:
+            return worker(item)
+        except BaseException:
+            stop.set()
+            raise
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as pool:
+        futures = [pool.submit(guarded, item) for item in items]
+        results = []
+        try:
+            for future in futures:
+                results.append(future.result())
+        except BaseException:
+            stop.set()
+            for future in futures:
+                future.cancel()
+            raise
+        return results
 
 
 def select_frames(samples, start, end, *, every=3, interval=1., threshold=.12, coverage=15.):
@@ -89,14 +117,15 @@ def extract(request):
         raise ToolFailure('frame_budget_exceeded', {'candidate_frames': len(candidates), 'remaining_budget': budget,
                           'strategy': {'every': every, 'interval_seconds': interval, 'threshold': threshold, 'coverage_seconds': coverage}})
     output = Path(request['output'])
-    frames = []
-    for i, (source, frame) in enumerate(candidates):
+    def extract_one(item):
+        i, (source, frame) = item
         name = f'frame-{i+1:04}.jpg'
         run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(frame['pts']),
              '-i', source['path'], '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '6', str(output/name)], 30)
         if not (output/name).is_file() or (output/name).stat().st_size > 256*1024:
             raise ToolFailure('invalid_frame')
-        frames.append({'file': name, 'media_id': source['id'], **frame})
+        return {'file': name, 'media_id': source['id'], **frame}
+    frames = _run_bounded(list(enumerate(candidates)), extract_one)
     return {'frames': frames, 'algorithm': 'gray-difference-v1', 'time_base': 'seconds',
             'strategy': {'every': every, 'interval_seconds': interval, 'threshold': threshold, 'coverage_seconds': coverage}}
 
@@ -249,12 +278,13 @@ def inspect(request):
     times = sorted(set(times))
     if len(times) > request['max_frames']:
         raise ToolFailure('frame_budget_exceeded', {'inspection_frames': len(times)})
-    names = []
-    for i, at in enumerate(times):
+    def inspect_one(item):
+        i, at = item
         name = f'cut-{i+1:03}.jpg'
         run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(at), '-i', request['path'],
              '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '6', str(Path(request['output'])/name)], 30)
-        names.append(name)
+        return name
+    names = _run_bounded(list(enumerate(times)), inspect_one)
     return {'frames': names, 'timestamps': times, 'duration': duration,
             'codec': video['codec_name'], 'width': video['width'], 'height': video['height'],
             'visual_verdict': 'pending_agent_review', 'human_acceptance': 'pending'}

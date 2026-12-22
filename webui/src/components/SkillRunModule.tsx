@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Card, Checkbox, Flex, Form, Input, InputNumber, List, Popconfirm, Radio, Space, Tag, Typography } from 'antd';
 import { skillApi } from '../skillApi';
 import { api, ingestApi } from '../api';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { useProjectWorkspace } from '../projectWorkspace';
 import { timelineApi } from '../timelineApi';
 import { createSkillEdit, skillPreviewSource } from '../skillEditing';
@@ -27,7 +27,7 @@ type RunCommand = { project: string; run: string; key: string; controller?: Abor
 
 export function SkillRunModule({ navigate, active = true }: { navigate: (state: Partial<RouteState>) => void; active?: boolean }) {
   const workspace = useSkillWorkspace();
-  const editor=useSequenceEditor(),projectWorkspace=useProjectWorkspace();
+  const editor=useSequenceEditorState(),projectWorkspace=useProjectWorkspace();
   const client = useQueryClient();
   const projectId = workspace.projectId;
   const runId = workspace.runId;

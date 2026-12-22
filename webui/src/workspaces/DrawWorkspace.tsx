@@ -3,7 +3,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Alert,App,Button,Collapse,Empty,Flex,Input,InputNumber,Popconfirm,Select,Slider,Space,Tabs,Tag,Typography} from 'antd';
 import {PlusOutlined,SaveOutlined,PlayCircleOutlined,PauseOutlined,UndoOutlined,RedoOutlined,FullscreenOutlined,FullscreenExitOutlined,StepBackwardOutlined,StepForwardOutlined} from '@ant-design/icons';
 import {useProjectWorkspace} from '../projectWorkspace';
-import {useSequenceEditor} from '../sequenceEditor';
+import {useSequenceEditorState} from '../sequenceEditor';
 import {useSkillWorkspace} from '../skillWorkspace';
 import {drawNodeRange,drawFrameContext} from '../../../contracts/draw-time.mjs';
 import {useDrawPreview} from '../hooks/useDrawPreview';
@@ -21,7 +21,7 @@ interface Props{route:RouteState;navigate:(state:Partial<RouteState>)=>void}
 const engineLabels={hyperframes:'HyperFrames',remotion:'Remotion',motion_canvas:'Motion Canvas'};
 const kindLabels={source:'画面',image:'图片',text:'文字',group:'组',mask:'遮罩',shape:'形状'};
 export function DrawWorkspace({route,navigate}:Props){
- const project=useProjectWorkspace(),editor=useSequenceEditor(),skills=useSkillWorkspace(),client=useQueryClient(),session=project.session,{modal}=App.useApp();
+ const project=useProjectWorkspace(),editor=useSequenceEditorState(),skills=useSkillWorkspace(),client=useQueryClient(),session=project.session,{modal}=App.useApp();
  const id=session?.document?.project.id??'',active=route.workspace==='draw',blocked=!!route.drawProject&&route.drawProject!==id;
  const query=useQuery({queryKey:['draw-compositions',session?.id,id],queryFn:({signal})=>drawApi.list(id,signal),enabled:active&&!!id});
  const profiles=useQuery({queryKey:['processing-profiles'],queryFn:api.listProfiles,enabled:active});

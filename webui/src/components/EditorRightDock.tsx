@@ -5,7 +5,7 @@ import { TimelineInspector } from './TimelineInspector';
 import { SkillRunModule } from './SkillRunModule';
 import { CodeClipWorkbench } from './CodeClipWorkbench';
 import { ScriptWorkspace } from '../workspaces/ScriptWorkspace';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { useSkillWorkspace } from '../skillWorkspace';
 import { skillApi } from '../skillApi';
 import { skillQueryKeys } from '../skillContracts';
@@ -31,7 +31,7 @@ export function EditorRightDock({ navigate, active, route, assetId, stripOnly = 
   onExpand?: () => void;
   onCollapse?: () => void;
 }) {
-  const e = useSequenceEditor();
+  const e = useSequenceEditorState();
   const selectedRun = useSkillWorkspace().runId;
   // The route is known on the first render. A same-commit `vac:open-script-dock`
   // is dispatched before this listener exists, so the event alone misses a fresh deep link.

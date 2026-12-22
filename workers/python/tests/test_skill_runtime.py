@@ -238,3 +238,165 @@ class SkillSamplingTests(unittest.TestCase):
                 self.assertEqual(ctx.edl['voice'], [])
                 subtitle(ctx)
                 self.assertEqual(publish.call_args.args[1]['subtitle'][0]['text'], '人工定稿原文')
+
+    def test_fixed_script_deduplicates_source_video_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'a.mp4').write_bytes(b'video-a')
+            (root/'b.mp4').write_bytes(b'video-b')
+            out = root/'out'
+            out.mkdir()
+            source = {'timeline': {'fps': 30, 'sample_rate': 48000}, 'video': [],
+                      'game_audio': [], 'voice': [], 'subtitle': [], 'music': []}
+            segments = [
+                {'media_id': 'a', 'start': float(i), 'end': float(i+1), 'narration': f'段{i}'}
+                for i in range(4)
+            ] + [{'media_id': 'b', 'start': 0., 'end': 1., 'narration': '段B'}]
+            snapshot = {'script_id': 'scr_2', 'version': 1, 'visible_set_sha': 'sha',
+                        'sources': {'a': 'a.mp4', 'b': 'b.mp4'},
+                        'workbench': {'tts_enabled': False, 'subtitles_enabled': False,
+                                      'document': {'paragraphs': [{} for _ in segments]},
+                                      'segments': segments}}
+            ctx = StageContext(source, root, out, Tools(), script_snapshot=snapshot, delivery_root=root)
+            with mock.patch('vac_worker.stages.package') as publish:
+                narrate(ctx)
+                edl, generated = publish.call_args.args[1], publish.call_args.args[2]
+                self.assertEqual(len(generated), 2)
+                self.assertEqual(len(list((out/'script-sources').iterdir())), 2)
+                self.assertEqual(len({clip['src'] for clip in edl['video'][:4]}), 1)
+                self.assertNotEqual(edl['video'][0]['src'], edl['video'][4]['src'])
+
+    def test_tts_reuses_synthesized_48k_stereo_wav_without_second_ffmpeg(self):
+        import wave as wave_mod
+        def write_wav(path, rate, frames):
+            with wave_mod.open(str(path), 'wb') as w:
+                w.setnchannels(2)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(b'\x00\x00\x00\x00' * frames)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root/'out'
+            out.mkdir()
+            edl = {'timeline': {'fps': 30, 'sample_rate': 48000},
+                   'video': [{'src': 'a.mp4', 'in': 0., 'out': 5., 'timeline_in': 0.}],
+                   'game_audio': [], 'voice': [], 'subtitle': [], 'music': [],
+                   'narration': [{'id': 'nar_1', 'text': '你好世界', 'start': 0., 'end': 5., 'source_scene': 's'}]}
+            tools = mock.MagicMock(spec=Tools)
+            tools.allow_test_tone = False
+            tools.ffmpeg = 'ffmpeg'
+            ctx = StageContext(edl, root, out, tools, tts_auto_approve=True)
+            def fake_synth(text, raw_path, settings, t, *, legacy=False):
+                write_wav(raw_path, 48000, 48000)
+                return {'duration_seconds': 1.0, 'size_bytes': raw_path.stat().st_size}
+            with mock.patch('vac_worker.stages.synthesize', side_effect=fake_synth), \
+                 mock.patch('vac_worker.stages.package') as publish:
+                result = tts(ctx)
+                self.assertEqual(result['clips'], 1)
+                tools.duration.assert_not_called()
+                tools.run.assert_not_called()
+                final = publish.call_args.args[2]['__gen_voice_0']
+                self.assertTrue(final.is_file())
+                self.assertEqual(publish.call_args.args[1]['voice'][0]['end'], 1.0)
+
+    def test_extract_bounded_concurrency_preserves_order(self):
+        import threading, time
+        from vac_worker.skill_runtime import _run_bounded
+        active, peak, lock = 0, 0, threading.Lock()
+        def worker(i):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.03 if i == 0 else 0.005)
+            with lock:
+                active -= 1
+            return f'item-{i}'
+        out = _run_bounded(list(range(8)), worker, max_workers=4)
+        self.assertEqual(out, [f'item-{i}' for i in range(8)])
+        self.assertLessEqual(peak, 4)
+        self.assertGreaterEqual(peak, 2)
+
+    def test_run_bounded_propagates_first_failure_and_skips_queued_work(self):
+        import threading, time
+        from vac_worker.skill_runtime import _run_bounded
+        ran, lock = [], threading.Lock()
+        def worker(i):
+            with lock:
+                ran.append(i)
+            if i == 1:
+                raise ToolFailure('boom')
+            time.sleep(0.03)
+            return i
+        with self.assertRaises(ToolFailure) as error:
+            _run_bounded(list(range(12)), worker, max_workers=2)
+        self.assertEqual(error.exception.code, 'boom')
+        self.assertLess(len(ran), 12)
+
+    def test_tts_falls_back_on_mismatched_rate_frames_or_invalid_duration(self):
+        import wave as wave_mod
+        def write_wav(path, rate, frames):
+            with wave_mod.open(str(path), 'wb') as w:
+                w.setnchannels(2)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(b'\x00\x00\x00\x00' * frames)
+        for case_rate, wav_rate, wav_frames, synth_ret in (
+            (44100, 48000, 48000, {'duration_seconds': 1.0}),
+            (48000, 48000, 47999, {'duration_seconds': 1.0}),
+            (48000, 48000, 48000, {'duration_seconds': True}),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = root/'out'
+                out.mkdir()
+                edl = {'timeline': {'fps': 30, 'sample_rate': case_rate},
+                       'video': [{'src': 'a.mp4', 'in': 0., 'out': 5., 'timeline_in': 0.}],
+                       'game_audio': [], 'voice': [], 'subtitle': [], 'music': [],
+                       'narration': [{'id': 'nar_1', 'text': '你好世界', 'start': 0., 'end': 5., 'source_scene': 's'}]}
+                tools = mock.MagicMock(spec=Tools)
+                tools.allow_test_tone = False
+                tools.ffmpeg = 'ffmpeg'
+                tools.duration.return_value = 1.0
+                ctx = StageContext(edl, root, out, tools, tts_auto_approve=True)
+                def fake_synth(text, raw_path, settings, t, *, legacy=False, _r=wav_rate, _f=wav_frames, _ret=synth_ret):
+                    write_wav(raw_path, _r, _f)
+                    return _ret
+                with mock.patch('vac_worker.stages.synthesize', side_effect=fake_synth), \
+                     mock.patch('vac_worker.stages.package'):
+                    tts(ctx)
+                    if synth_ret['duration_seconds'] is True:
+                        tools.duration.assert_called_once()
+                    else:
+                        tools.duration.assert_not_called()
+                    if case_rate != wav_rate or wav_frames != round(1.0 * case_rate):
+                        tools.run.assert_called_once()
+                    else:
+                        tools.run.assert_not_called()
+
+    def test_fixed_script_dedup_aliases_and_real_package_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'shared.mp4').write_bytes(b'shared-bytes')
+            out = root/'out'
+            out.mkdir()
+            source = {'timeline': {'fps': 30, 'sample_rate': 48000}, 'video': [],
+                      'game_audio': [], 'voice': [], 'subtitle': [], 'music': []}
+            segments = [
+                {'media_id': 'm1', 'start': 0., 'end': 1., 'narration': '第一段'},
+                {'media_id': 'm2', 'start': 1., 'end': 2., 'narration': '第二段'},
+            ]
+            snapshot = {'script_id': 'scr_3', 'version': 2, 'visible_set_sha': 'sha',
+                        'sources': {'m1': 'shared.mp4', 'm2': './shared.mp4'},
+                        'workbench': {'tts_enabled': False, 'subtitles_enabled': False,
+                                      'document': {'paragraphs': [{}, {}]},
+                                      'segments': segments}}
+            ctx = StageContext(source, root, out, Tools(), script_snapshot=snapshot, delivery_root=root)
+            narrate(ctx)
+            packaged_edl = json.loads((out/'edl.json').read_text(encoding='utf-8'))
+            manifest = json.loads((out/'delivery-manifest.json').read_text(encoding='utf-8'))
+            self.assertEqual([c['src'] for c in packaged_edl['video']], ['script-sources/0.mp4', 'script-sources/0.mp4'])
+            self.assertEqual([c['src'] for c in packaged_edl['game_audio']], ['script-sources/0.mp4', 'script-sources/0.mp4'])
+            video_artifacts = [a for a in manifest['artifacts'] if a['path'] == 'script-sources/0.mp4']
+            self.assertEqual(len(video_artifacts), 1)
+            self.assertEqual(len(list((out/'script-sources').iterdir())), 1)

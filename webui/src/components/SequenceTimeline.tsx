@@ -1,10 +1,10 @@
 import {codeClipColors} from '../codeClips';
 import {clipBarFill} from '../clipColor';
-import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Dropdown, Flex, Select, Slider, Space, Tooltip, Typography, type MenuProps } from 'antd';
 import { LockOutlined, UnlockOutlined, SoundOutlined, AudioMutedOutlined, EyeOutlined, EyeInvisibleOutlined, ScissorOutlined, UndoOutlined, RedoOutlined, PlusOutlined, PushpinOutlined, MoreOutlined, SelectOutlined, ColumnWidthOutlined, VerticalAlignMiddleOutlined, CompressOutlined, ExpandOutlined, AimOutlined, FormOutlined, LinkOutlined, DisconnectOutlined } from '@ant-design/icons';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState, useSequenceHead } from '../sequenceEditor';
 import { useProjectWorkspace } from '../projectWorkspace';
 import { timelineApi } from '../timelineApi';
 import type { ProjectResource } from '../projectContracts';
@@ -14,8 +14,8 @@ import { TimecodeField } from './TimecodeField';
 import { constantGainEffects } from '../gainEnvelope';
 import { fpsValue, frameLabel, linkedSelection, omitsLinkedPartner, snapFrame, timeSeconds, trackGaps, type TimelineClip, type TimelineMarker, type TimelineTrack } from '../timelineContracts';
 
-function ClipLoudness({clip,track,px,scroller}:{clip:TimelineClip;track:TimelineTrack;px:number;scroller:RefObject<HTMLDivElement|null>}) {
- const e=useSequenceEditor(),p=useProjectWorkspace(),canvas=useRef<HTMLCanvasElement>(null);
+const ClipLoudness=memo(function ClipLoudness({clip,track,px,scroller}:{clip:TimelineClip;track:TimelineTrack;px:number;scroller:RefObject<HTMLDivElement|null>}) {
+ const e=useSequenceEditorState(),p=useProjectWorkspace(),canvas=useRef<HTMLCanvasElement>(null);
  const query=useQuery({queryKey:['resource-loudness',p.session?.id,e.projectId,clip.resource_id,clip.stream_index],queryFn:({signal})=>timelineApi.loudness(e.projectId,clip.resource_id,clip.stream_index,signal),staleTime:Infinity,retry:loudnessRetry,retryDelay:loudnessRetryDelay,refetchInterval:q=>loudnessRefetchInterval(q.state.status)});
  // The pyramid is built once per asset; zoom/scroll only re-read it.
  const data=useMemo(()=>query.data?buildLevels(query.data):null,[query.data]);
@@ -45,12 +45,24 @@ function ClipLoudness({clip,track,px,scroller}:{clip:TimelineClip;track:Timeline
  if(query.isError)return <div className="clip-loudness is-empty" title="音量谱暂不可用" aria-label="音量谱暂不可用"/>;
  if(!data)return <div className="clip-loudness is-loading" aria-label="正在计算音量谱"/>;
  return <canvas ref={canvas} className="clip-loudness" aria-label={`音量谱${clipped?` · ${clipped}`:''}`} style={{left:span[0],width:span[1]-span[0]}}/>;
-}
+});
 /** Premiere-style: one source-in poster at the clip start, aspect ratio preserved. */
-function ClipThumbnails({projectId,clip,resource,drawVersion}:{projectId:string;clip:TimelineClip;resource?:ProjectResource;drawVersion?:string}) {
+const ClipThumbnails=memo(function ClipThumbnails({projectId,clip,resource,drawVersion}:{projectId:string;clip:TimelineClip;resource?:ProjectResource;drawVersion?:string}) {
  if(!resource||resource.missing||resource.removed||resource.changed)return null;
  const version=JSON.stringify([resource.source.sha256,resource.raw_develop,drawVersion]);
  return <div className="clip-thumbnails" aria-hidden="true"><img draggable={false} loading="lazy" decoding="async" alt="" src={timelineApi.thumbnailURL(projectId,clip.resource_id,timeSeconds(clip.source_in),version)}/></div>;
+});
+function TimelineHeadTimecode({rate,onSeek}:{rate:{num:number;den:number};onSeek:(frame:number)=>void}) {
+ const head=useSequenceHead();
+ return <TimecodeField label="播放头时间码" frame={head} rate={rate} onSeek={onSeek}/>;
+}
+function TimelineRulerPlayhead({px,fps,snapped,headSnap}:{px:number;fps:{num:number;den:number};snapped:boolean;headSnap:boolean}) {
+ const head=useSequenceHead();
+ return <div className={`timeline-playhead${snapped?' is-snapped':''}`} style={{left:head*px}} aria-hidden="true"><span className="timeline-playhead-time">{frameLabel(head,fps)}{headSnap?' · 吸附':''}</span></div>;
+}
+function TimelineLanePlayhead({px,snapped}:{px:number;snapped:boolean}) {
+ const head=useSequenceHead();
+ return <>{snapped&&<div className="timeline-snap-flash" style={{left:head*px}} aria-hidden="true"/>}<div className={`timeline-playhead${snapped?' is-snapped':''}`} style={{left:head*px}}/></>;
 }
 type Drag={id:string;ids:string[];kind:'move'|'left'|'right';x:number;y:number;scroll:number;at:number;end:number;delta:number;target:string;started:boolean;snapped:boolean;unlinked:boolean};
 function effectLabel(clip:TimelineClip) {
@@ -58,7 +70,7 @@ function effectLabel(clip:TimelineClip) {
  return [clip.speed!==1?`${clip.speed}×`:'',fx.gain_keyframes?.length?`音量 ${fx.gain_keyframes.length}点`:(fx.gain_db?`${fx.gain_db}dB`:''),fx.scale!==1||fx.x||fx.y?'变换':'',fx.crop_left||fx.crop_right||fx.crop_top||fx.crop_bottom?'裁切':'',fx.fade_in||fx.fade_out?'淡变':'',fx.transition?'溶解':'',clip.text?'字幕':''].filter(Boolean).join(' · ');
 }
 export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
- const e=useSequenceEditor(),p=useProjectWorkspace(),s=e.view?.sequence;
+ const e=useSequenceEditorState(),p=useProjectWorkspace(),s=e.view?.sequence;
  const resources=useMemo(()=>new Map(p.session?.document?.resources.map(resource=>[resource.id,resource])),[p.session?.document?.resources]);
  const drawingVersions=useMemo(()=>new Map(p.session?.document?.draw_compositions?.map(draw=>[draw.id,draw.content_version])),[p.session?.document?.draw_compositions]);
  const thumbnail=(clip:TimelineClip)=>{
@@ -78,6 +90,8 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
   const frame=requestAnimationFrame(center);
   return()=>cancelAnimationFrame(frame);
  },[s?.id,e.active]);
+ const selected=useMemo(()=>new Set(e.selected),[e.selected]);
+ const staticCandidates=useMemo(()=>s?[...s.markers.map(m=>m.frame),...s.tracks.flatMap(t=>t.clips.filter(c=>!selected.has(c.id)).flatMap(c=>[c.at,c.at+c.duration]))]:[],[s,selected]);
  if(!s)return null;
  const codeColors=codeClipColors(s);
  const rate=fpsValue(s.fps),px=e.zoom/rate,length=Math.max(rate*10,...s.tracks.flatMap(t=>t.clips.map(c=>c.at+c.duration)))+rate*5,width=Math.max(640,length*px);
@@ -94,24 +108,25 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
   fitZoom(Math.max(1,end-start));
  };
 
- const selected=new Set(e.selected),selectedClips=s.tracks.flatMap(t=>t.clips).filter(c=>selected.has(c.id)),selectionLinked=selectedClips.some(c=>!!c.link_id),candidates=[e.head,...s.markers.map(m=>m.frame),...s.tracks.flatMap(t=>t.clips.filter(c=>!selected.has(c.id)).flatMap(c=>[c.at,c.at+c.duration]))];
+ const selectedClips=s.tracks.flatMap(t=>t.clips).filter(c=>selected.has(c.id)),selectionLinked=selectedClips.some(c=>!!c.link_id);
  const soloKinds=new Set(s.tracks.filter(t=>t.solo).map(t=>t.kind));
  const displayTracks=[...s.tracks.filter(t=>t.kind!=='audio').reverse(),...s.tracks.filter(t=>t.kind==='audio')];
- const snap=(frame:number,disabled=false)=>snapFrame(frame,candidates,px,e.snap&&!disabled);
- const scrubHead=(raw:number,alt=false)=>{const point=snap(raw,alt);setHeadSnap(e.snap&&!alt&&point!==Math.round(raw));e.setHead(point);};
+ const snap=(frame:number,disabled=false)=>snapFrame(frame,[e.headRef.current,...staticCandidates],px,e.snap&&!disabled);
+ const scrubHead=(raw:number,alt=false)=>{const point=snapFrame(raw,staticCandidates,px,e.snap&&!alt);setHeadSnap(e.snap&&!alt&&point!==Math.round(raw));e.setHead(point);};
  const inMarker=[...s.markers].reverse().find(m=>m.kind==='in'),outMarker=[...s.markers].reverse().find(m=>m.kind==='out');
  const inout=inMarker&&outMarker&&outMarker.frame>inMarker.frame?{start:inMarker.frame,end:outMarker.frame}:null;
  const undoStack=(e.view?.history??[]).filter(h=>h.applied),undoNext=undoStack.at(-1);
  const command=(...args:Parameters<typeof e.command>)=>void e.command(...args).catch(()=>{});
  const citeToScript=()=>{
-  const existing=s.markers.find(m=>m.kind==='point'&&m.frame===e.head);
-  const notes=existing?.notes?.trim()||`标记 ${frameLabel(e.head,s.fps)}`;
+  const currentHead=e.headRef.current;
+  const existing=s.markers.find(m=>m.kind==='point'&&m.frame===currentHead);
+  const notes=existing?.notes?.trim()||`标记 ${frameLabel(currentHead,s.fps)}`;
   const go=()=>{
    window.dispatchEvent(new Event('vac:open-script-dock'));
-   window.setTimeout(()=>window.dispatchEvent(new CustomEvent('vac:script-cite',{detail:{citeName:notes,frame:e.head}})),180);
+   window.setTimeout(()=>window.dispatchEvent(new CustomEvent('vac:script-cite',{detail:{citeName:notes,frame:currentHead}})),180);
   };
   if(existing){go();return;}
-  void e.command([{type:'marker.add',marker:{id:'',notes,kind:'point',frame:e.head,locked:false}}],'引用到脚本').then(go).catch(()=>{});
+  void e.command([{type:'marker.add',marker:{id:'',notes,kind:'point',frame:currentHead,locked:false}}],'引用到脚本').then(go).catch(()=>{});
  };
 
  const toggle=(t:TimelineTrack,prop:'locked'|'muted'|'hidden'|'solo')=>command([{type:'track.update',track_id:t.id,[prop]:!t[prop]}],'修改轨道状态');
@@ -122,7 +137,7 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
   const ops=s.tracks.flatMap(t=>t.clips.filter(c=>ids.has(c.id)).map(c=>({type:'clip.update' as const,clip_ids:[c.id],unlinked:true,effects:constantGainEffects(c.effects,0)})));
   if(ops.length)command(ops,'重置增益');
  };
- const placeMarker=(kind:'in'|'out')=>command([{type:'marker.add',marker:{id:'',notes:`${kind==='in'?'入点':'出点'} ${frameLabel(e.head,s.fps)}`,kind,frame:e.head,locked:false}}],kind==='in'?'设置入点':'设置出点');
+ const placeMarker=(kind:'in'|'out')=>{const currentHead=e.headRef.current;command([{type:'marker.add',marker:{id:'',notes:`${kind==='in'?'入点':'出点'} ${frameLabel(currentHead,s.fps)}`,kind,frame:currentHead,locked:false}}],kind==='in'?'设置入点':'设置出点');};
  const clipMenu=(clip:TimelineClip,track:TimelineTrack):MenuProps['items']=>[
   {key:'cut',label:'剪切（波纹，Shift 留空隙）',disabled:track.locked,onClick:info=>{const ids=actIds(clip);command([{type:'clip.delete',clip_ids:ids,mode:info.domEvent.shiftKey?'delete':'ripple',unlinked:alone(ids)}],info.domEvent.shiftKey?'剪切留空隙':'剪切');}},
   {key:'lift',label:'留空隙  Shift+Delete',disabled:track.locked,onClick:()=>{const ids=actIds(clip);command([{type:'clip.delete',clip_ids:ids,mode:'delete',unlinked:alone(ids)}],'剪切留空隙');}},
@@ -130,9 +145,9 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
   {key:'unlink',label:clip.link_id?'分离音画':'链接所选音画',disabled:track.locked||(!clip.link_id&&actIds(clip).length<2),onClick:()=>command([{type:clip.link_id?'clip.unlink':'clip.link',clip_ids:actIds(clip)}],clip.link_id?'分离音画':'链接音画')},
   {key:'in',label:'设置入点',onClick:()=>placeMarker('in')},{key:'out',label:'设置出点',onClick:()=>placeMarker('out')},
   {type:'divider'},
-  {key:'split',label:'在播放头分割  Ctrl+K',disabled:track.locked,onClick:()=>{const ids=actIds(clip);command([{type:'clip.split',clip_ids:ids,at:e.head,unlinked:alone(ids)}],'分割片段');}},
+  {key:'split',label:'在播放头分割  Ctrl+K',disabled:track.locked,onClick:()=>{const ids=actIds(clip);command([{type:'clip.split',clip_ids:ids,at:e.headRef.current,unlinked:alone(ids)}],'分割片段');}},
   {key:'copy',label:'复制  Ctrl+C',onClick:()=>{const ids=actIds(clip);if(!selected.has(clip.id))e.select(ids);e.copy(false,ids);}},{key:'clipboard',label:'剪切到剪贴板  Ctrl+X',disabled:track.locked,onClick:()=>{const ids=actIds(clip);if(!selected.has(clip.id))e.select(ids);e.copy(true,ids);}},
-  {key:'move',label:'移动到播放头',disabled:track.locked,onClick:()=>{const ids=actIds(clip);command([{type:'clip.move',clip_ids:ids,at:e.head,unlinked:alone(ids)}],'移动片段');}},
+  {key:'move',label:'移动到播放头',disabled:track.locked,onClick:()=>{const ids=actIds(clip);command([{type:'clip.move',clip_ids:ids,at:e.headRef.current,unlinked:alone(ids)}],'移动片段');}},
   {key:'marker',label:'为源画面添加标记',onClick:()=>e.marker('point',true)},{key:'cite',label:'引用到脚本',onClick:()=>citeToScript()}
  ];
  const markerMenu=(marker:TimelineMarker):MenuProps['items']=>[
@@ -142,8 +157,9 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
  ];
  const closeGapAt=(track:TimelineTrack,start:number,end:number)=>command([{type:'gap.close',track_id:track.id,at:start,duration:end-start}],'闭合空隙');
  const closeGapAtHead=()=>{
+  const currentHead=e.headRef.current;
   const tracks=e.selectedTrack? [s.tracks.find(t=>t.id===e.selectedTrack),...s.tracks].filter((t):t is TimelineTrack=>!!t) : s.tracks;
-  for(const track of tracks){const gap=trackGaps(track.clips).find(g=>e.head>=g.start&&e.head<g.end);if(gap){closeGapAt(track,gap.start,gap.end);return;}}
+  for(const track of tracks){const gap=trackGaps(track.clips).find(g=>currentHead>=g.start&&currentHead<g.end);if(gap){closeGapAt(track,gap.start,gap.end);return;}}
   setNotice('播放头不在空隙上');
  };
  const begin=(event:PointerEvent<HTMLElement>,clip:TimelineClip,track:TimelineTrack,kind:Drag['kind'])=>{
@@ -211,11 +227,11 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
    }
   }} onDragLeave={event=>{const next=event.relatedTarget;if(next instanceof Node&&event.currentTarget.contains(next))return;setDrop(null);}}>
    <div className="timeline-grid" style={{width:width+148}}>
-    <div className="timeline-ruler"><div className="track-heading"><TimecodeField label="播放头时间码" frame={e.head} rate={s.fps} onSeek={frame=>e.setHead(frame)}/></div><div className="timeline-scale" style={{width}} onPointerDown={event=>{if(event.button!==0)return;const scale=event.currentTarget;scale.closest<HTMLElement>('.sequence-timeline')?.focus({preventScroll:true});const read=(clientX:number,alt:boolean)=>scrubHead((clientX-scale.getBoundingClientRect().left)/px,alt);read(event.clientX,event.altKey);const move=(ev:WindowEventMap['pointermove'])=>{const node=scroller.current;if(node){const bounds=node.getBoundingClientRect();if(ev.clientX>bounds.right-28)node.scrollLeft+=16;else if(ev.clientX<bounds.left+176)node.scrollLeft-=16;}read(ev.clientX,ev.altKey);};const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);setTimeout(()=>setHeadSnap(false),180);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}}>
+    <div className="timeline-ruler"><div className="track-heading"><TimelineHeadTimecode rate={s.fps} onSeek={frame=>e.setHead(frame)}/></div><div className="timeline-scale" style={{width}} onPointerDown={event=>{if(event.button!==0)return;const scale=event.currentTarget;scale.closest<HTMLElement>('.sequence-timeline')?.focus({preventScroll:true});const read=(clientX:number,alt:boolean)=>scrubHead((clientX-scale.getBoundingClientRect().left)/px,alt);read(event.clientX,event.altKey);const move=(ev:WindowEventMap['pointermove'])=>{const node=scroller.current;if(node){const bounds=node.getBoundingClientRect();if(ev.clientX>bounds.right-28)node.scrollLeft+=16;else if(ev.clientX<bounds.left+176)node.scrollLeft-=16;}read(ev.clientX,ev.altKey);};const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);setTimeout(()=>setHeadSnap(false),180);};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);}}>
      {Array.from({length:Math.ceil(length/rate/Math.max(1,Math.ceil(104/e.zoom)))}).map((_,i)=>{const second=i*Math.max(1,Math.ceil(104/e.zoom));return <span className="ruler-label" key={i} style={{left:second*e.zoom}}>{frameLabel(Math.round(second*rate),s.fps)}</span>;})}
      {inout&&<div className="timeline-inout-band" aria-hidden="true" style={{left:inout.start*px,width:(inout.end-inout.start)*px}}/>}
      {s.markers.map(m=><Dropdown key={m.id} trigger={['contextMenu']} menu={{items:markerMenu(m)}}><button className={`timeline-marker marker-${m.kind}`} aria-label={`标记 ${m.notes}`} title={`${m.notes}${m.locked?' · 固定时码':''} · 右键可在脚本中定位`} style={{left:m.frame*px}} onPointerDown={event=>event.stopPropagation()} onClick={()=>e.setHead(m.frame)}>{m.kind==='point'?'◆':m.kind==='in'?'［':'］'}<span>{m.notes}</span></button></Dropdown>)}
-     <div className={`timeline-playhead${headSnap||ghost?.snapped?' is-snapped':''}`} style={{left:e.head*px}} aria-hidden="true"><span className="timeline-playhead-time">{frameLabel(e.head,s.fps)}{headSnap?' · 吸附':''}</span></div>
+     <TimelineRulerPlayhead px={px} fps={s.fps} snapped={Boolean(headSnap||ghost?.snapped)} headSnap={headSnap}/>
     </div></div>
     {displayTracks.map((track,displayIndex)=>{const trackIndex=s.tracks.indexOf(track);const trackItems:MenuProps['items']=[{key:'up',label:'上移轨道',disabled:!displayIndex||(track.kind==='audio')!==(displayTracks[displayIndex-1]?.kind==='audio'),onClick:()=>command([{type:'track.update',track_id:track.id,order:s.tracks.indexOf(displayTracks[displayIndex-1])}],'排列轨道')},{key:'down',label:'下移轨道',disabled:displayIndex===displayTracks.length-1||(track.kind==='audio')!==(displayTracks[displayIndex+1]?.kind==='audio'),onClick:()=>command([{type:'track.update',track_id:track.id,order:s.tracks.indexOf(displayTracks[displayIndex+1])}],'排列轨道')},{key:'height',label:track.height<96?'增高轨道':'恢复轨高',onClick:()=>command([{type:'track.update',track_id:track.id,height:track.height<96?112:64}],'轨道高度')},{key:'remove',label:'移除此轨道',disabled:track.locked,onClick:()=>command([{type:'track.remove',track_id:track.id}],'移除轨道')}];const audioStart=track.kind==='audio'&&displayIndex>0&&displayTracks[displayIndex-1].kind!=='audio';return <Fragment key={track.id}>{audioStart&&<div className="timeline-track-divider" role="separator" aria-label="视频轨与音频轨分界"><div className="track-heading"/></div>}<div className={`timeline-row${track.locked?' is-locked':''}${e.selectedTrack===track.id?' is-target':''}${audioStart?' is-audio-start':''}${drop?.track===track.id?' is-drop-target':''}${drop&&drop.track!==track.id&&affectedDrop(track)?' is-drop-affected':''}`} data-track-id={track.id} style={{height:track.height}}>
      <Dropdown trigger={['contextMenu']} menu={{items:trackItems}}>
@@ -238,8 +254,7 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
       onDrop={event=>{event.preventDefault();setDrop(null);try{const data=JSON.parse(event.dataTransfer.getData('application/x-vac-resource'));if(data.session!==p.session?.id||data.project!==e.projectId)throw Error('拖入资源来自其他工程');const at=snap((event.clientX-event.currentTarget.getBoundingClientRect().left)/px,event.altKey);void e.addResource(data.resource,track.id,at,insert||event.shiftKey?'insert':'overwrite').catch(reason=>setNotice(String(reason)));}catch(reason){setNotice(`无法拖入：${String(reason)}`);}}}>
       {inout&&<div className="timeline-inout-band" aria-hidden="true" style={{left:inout.start*px,width:(inout.end-inout.start)*px}}/>}
       {trackGaps(track.clips).filter(gap=>(gap.end-gap.start)*px>=24).map(gap=><button key={`${gap.start}-${gap.end}`} type="button" className="timeline-gap" aria-label={`空隙 ${frameLabel(gap.start,s.fps)} 至 ${frameLabel(gap.end,s.fps)}，点击闭合`} style={{left:gap.start*px,width:(gap.end-gap.start)*px}} disabled={track.locked||e.pending} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();closeGapAt(track,gap.start,gap.end);}}>闭合</button>)}
-      {(headSnap||ghost?.snapped)&&<div className="timeline-snap-flash" style={{left:e.head*px}} aria-hidden="true"/>}
-      <div className={`timeline-playhead${headSnap||ghost?.snapped?' is-snapped':''}`} style={{left:e.head*px}}/>
+      <TimelineLanePlayhead px={px} snapped={Boolean(headSnap||ghost?.snapped)}/>
       {track.clips.map(clip=><Dropdown key={clip.id} trigger={['contextMenu']} menu={{items:clipMenu(clip,track)}} onOpenChange={open=>{if(open){if(!selected.has(clip.id))e.select([clip.id]);e.setSelectedTrack(track.id);}}}>
        <div className={`timeline-clip${track.kind==='code'?' is-code':''}${clip.origin.actor.startsWith('agent')?' is-agent':''}${selected.has(clip.id)?' is-selected':''}${clip.link_id?' is-linked':''}${track.hidden||track.muted||(soloKinds.has(track.kind)&&!track.solo)?' is-disabled':''}`} data-clip-id={clip.id} role="button" tabIndex={0} aria-label={`${clip.name} · ${track.kind} · ${frameLabel(clip.at,s.fps)}`} aria-pressed={selected.has(clip.id)} style={{left:clip.at*px,width:Math.max(3,clip.duration*px),['--clip-fill' as string]:clipBarFill(track.kind,clip.origin.actor,clip.color)}}
         onPointerDown={event=>begin(event,clip,track,'move')} onPointerMove={move} onPointerUp={finish}
@@ -250,7 +265,7 @@ export function SequenceTimeline({ onOpenDraw }: { onOpenDraw?: () => void }) {
         {track.kind==='code'&&<span className="clip-code-color" aria-hidden="true" style={{background:codeColors[clip.id]}}/>}
         {clip.effects.fade_in>0&&<span className="clip-effect fade-in" style={{width:clip.effects.fade_in*px}} title="淡入"/>}{clip.effects.fade_out>0&&<span className="clip-effect fade-out" style={{width:clip.effects.fade_out*px}} title="淡出"/>}{clip.effects.transition>0&&<span className="clip-transition" style={{width:clip.effects.transition*px}}>溶解</span>}
         {effectLabel(clip)&&<><span className="clip-effects-label">{effectLabel(clip)}</span><span className="clip-effect-scope" aria-label={`效果范围 ${clip.effects.from_frame??0} 至 ${clip.effects.to_frame??clip.duration} 帧`} style={{left:(clip.effects.from_frame??0)*px,width:Math.max(1,((clip.effects.to_frame??clip.duration)-(clip.effects.from_frame??0))*px)}}/></>}
-        {p.session?.document?.resources.find(r=>r.id===clip.resource_id)?.markers?.filter(m=>m.source_time && timeSeconds(m.source_time)>=timeSeconds(clip.source_in)&&timeSeconds(m.source_time)<timeSeconds(clip.source_out)).map(m=><button key={m.id} className="source-marker" aria-label={`素材标记 ${m.notes}`} title={m.notes} style={{left:(timeSeconds(m.source_time!)-timeSeconds(clip.source_in))/clip.speed*rate*px}} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();e.setHead(clip.at+Math.round((timeSeconds(m.source_time!)-timeSeconds(clip.source_in))/clip.speed*rate));e.select([clip.id]);}}>◆</button>)}
+        {resources.get(clip.resource_id)?.markers?.filter(m=>m.source_time && timeSeconds(m.source_time)>=timeSeconds(clip.source_in)&&timeSeconds(m.source_time)<timeSeconds(clip.source_out)).map(m=><button key={m.id} className="source-marker" aria-label={`素材标记 ${m.notes}`} title={m.notes} style={{left:(timeSeconds(m.source_time!)-timeSeconds(clip.source_in))/clip.speed*rate*px}} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();e.setHead(clip.at+Math.round((timeSeconds(m.source_time!)-timeSeconds(clip.source_in))/clip.speed*rate));e.select([clip.id]);}}>◆</button>)}
         <span className="clip-trim trim-left" title="拖动修剪起点；也可在右侧设置起始帧与时长" onPointerDown={event=>begin(event,clip,track,'left')} onPointerMove={move} onPointerUp={finish}/><span className="clip-trim trim-right" title="拖动修剪终点；也可在右侧设置时长" onPointerDown={event=>begin(event,clip,track,'right')} onPointerMove={move} onPointerUp={finish}/>
        </div>
       </Dropdown>)}

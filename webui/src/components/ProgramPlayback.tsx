@@ -1,20 +1,20 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { projectApi } from '../projectApi';
 import { timelineApi } from '../timelineApi';
 import { directProgramPlayer, segmentedProgramPlayer } from '../programPlayback';
 import { fpsValue, type PlaybackClip, type SequencePlayback } from '../timelineContracts';
 
 export function ProgramPlayback() {
- const e=useSequenceEditor(),container=useRef<HTMLDivElement>(null),latest=useRef(e);latest.current=e;
+ const e=useSequenceEditorState(),container=useRef<HTMLDivElement>(null),latest=useRef(e);latest.current=e;
  const client=useQueryClient(),plan=e.playbackPlan;
  useEffect(()=>{
   if(!e.active||!plan||!container.current||plan.mode==='cached')return;
   const version=plan.content_version,session=e.view?.session,root=container.current;
   const current=()=>latest.current.view?.session===session&&latest.current.view?.content_version===version;
   const events={frame:(seconds:number)=>{if(current())latest.current.setHead(Math.round(seconds*fpsValue(plan.fps)),false);},ready:(ready:boolean)=>{if(current())latest.current.setPlaybackReady(ready);},media:(video:HTMLVideoElement|null,audio:HTMLMediaElement|null)=>{e.program.current=video;if(current())latest.current.setPlaybackMeter(audio);},error:(error:unknown)=>{if(current())latest.current.playbackError(error);}};
-  const initial=latest.current.head/fpsValue(plan.fps);
+  const initial=latest.current.headRef.current/fpsValue(plan.fps);
   const ready=new Set(plan.video.filter(clip=>clip.proxy_ready).map(clip=>clip.proxy_version));
   const failed=new Set<string>();
   let warming:AbortController|undefined;

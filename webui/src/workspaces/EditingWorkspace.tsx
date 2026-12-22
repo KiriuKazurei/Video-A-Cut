@@ -8,10 +8,10 @@ import type { RunSelection } from '../components/WorkflowPanel';
 import { SequenceTimeline } from '../components/SequenceTimeline';
 import { ProgramPlayback } from '../components/ProgramPlayback';
 import { ProgramVu } from '../components/ProgramVu';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState, useSequenceHead } from '../sequenceEditor';
 import { useProjectWorkspace } from '../projectWorkspace';
 import { projectApi } from '../projectApi';
-import { fpsValue, frameLabel } from '../timelineContracts';
+import { fpsValue, frameLabel, type SequencePlayback } from '../timelineContracts';
 import { TimecodeField } from '../components/TimecodeField';
 import { ACCENT, CONTROL_BG } from '../theme';
 import '../timeline.css';
@@ -20,7 +20,7 @@ import { drawRoute } from '../drawContracts';
 interface EditingWorkspaceProps { route:RouteState;navigate:(state:Partial<RouteState>)=>void;asset?:Asset;selection:RunSelection;onSelect:(id:string)=>void;onPreparedStarted:(run:WorkflowRun)=>void }
 
 function SourceMonitor({ onCollapse, seekTo, onSeeked }:{ onCollapse:()=>void; seekTo?:number|null; onSeeked?:()=>void }) {
- const p=useProjectWorkspace(),e=useSequenceEditor(),r=p.resource,[proxy,setProxy]=useState(false),[preparing,setPreparing]=useState(false),[proxyError,setProxyError]=useState(''),[sourceTime,setSourceTime]=useState(0),request=useRef<AbortController|null>(null);
+ const p=useProjectWorkspace(),e=useSequenceEditorState(),r=p.resource,[proxy,setProxy]=useState(false),[preparing,setPreparing]=useState(false),[proxyError,setProxyError]=useState(''),[sourceTime,setSourceTime]=useState(0),request=useRef<AbortController|null>(null);
  useEffect(()=>{const media=e.source.current;media?.pause();request.current?.abort();setProxy(false);setPreparing(false);setProxyError('');setSourceTime(0);return()=>{media?.pause();request.current?.abort();};},[e.active,p.session?.id,r?.id,r?.source.sha256,JSON.stringify(r?.raw_develop)]);
  useEffect(()=>{
   if(seekTo==null)return;
@@ -50,8 +50,18 @@ function SourceMonitor({ onCollapse, seekTo, onSeeked }:{ onCollapse:()=>void; s
  </section>;
 }
 
+function ProgramPlaybackModeLabel({ plan }:{ plan:SequencePlayback }) {
+ const head=useSequenceHead();
+ const directProxyActive=Boolean(plan.mode==='direct'&&(plan.video.find(c=>head>=c.at&&head<c.at+c.duration)?.proxy_ready ?? plan.video.some(c=>c.proxy_ready)));
+ return <Typography.Text type="secondary">{plan.mode==='direct'?(directProxyActive?'素材代理':'素材直放'):plan.mode==='cached'?'缓存预览':'分段预览 · 代理画质'}</Typography.Text>;
+}
+function ProgramTimecode({ rate, onSeek }:{ rate:{ num:number; den:number }; onSeek:(frame:number)=>void }) {
+ const head=useSequenceHead();
+ return <TimecodeField label="节目时间码" frame={head} rate={rate} onSeek={onSeek}/>;
+}
+
 export function EditingWorkspace({route,navigate}:EditingWorkspaceProps) {
- const e=useSequenceEditor(),p=useProjectWorkspace(),s=e.view?.sequence;
+ const e=useSequenceEditorState(),p=useProjectWorkspace(),s=e.view?.sequence;
  const [sourceOpen,setSourceOpen]=useState(false);
  const [readyProgram,setReadyProgram]=useState('');
  const [sourceSeek,setSourceSeek]=useState<number|null>(null);
@@ -73,7 +83,6 @@ export function EditingWorkspace({route,navigate}:EditingWorkspaceProps) {
  const outFrame=[...(s?.markers??[])].reverse().find(m=>m.kind==='out')?.frame;
  const hasRange=inFrame!==undefined&&outFrame!==undefined&&outFrame>inFrame;
  const totalFrames=Math.max(1,...(s?.tracks.flatMap(t=>t.clips.map(c=>c.at+c.duration))??[]),outFrame??0);
- const directProxyActive=Boolean(e.playbackPlan?.mode==='direct'&&(e.playbackPlan.video.find(c=>e.head>=c.at&&e.head<c.at+c.duration)?.proxy_ready ?? e.playbackPlan.video.some(c=>c.proxy_ready)));
  return <div className="unified-editor" data-panel="timeline" tabIndex={-1} aria-label="统一多轨编辑器">
   <Tabs className="sequence-tabs" type="editable-card" size="small" animated={false} activeKey={e.sequenceId} items={items} onChange={e.switchSequence} onEdit={(key,action)=>void e.manageSequence(action==='add'?'create':'delete',typeof key==='string'?key:undefined).catch(()=>{})}/>
   {e.error&&<Alert type="error" showIcon message={e.error}/>}
@@ -84,7 +93,7 @@ export function EditingWorkspace({route,navigate}:EditingWorkspaceProps) {
      <strong>节目</strong>
      <Typography.Text ellipsis>{s?.name ?? '当前序列'}</Typography.Text>
      <Typography.Text type="secondary">{s?`${s.width}×${s.height} · ${fpsValue(s.fps).toFixed(3)}fps`:''}</Typography.Text>
-     {e.playbackPlan&&<Typography.Text type="secondary">{e.playbackPlan.mode==='direct'?(directProxyActive?'素材代理':'素材直放'):e.playbackPlan.mode==='cached'?'缓存预览':'分段预览 · 代理画质'}</Typography.Text>}
+     {e.playbackPlan&&<ProgramPlaybackModeLabel plan={e.playbackPlan}/>}
      {!e.playbackPlan&&e.framePreviewDiagnostics&&<Typography.Text type="secondary" title={e.framePreviewDiagnostics.renderer||e.framePreviewDiagnostics.fallback_reason}>{e.framePreviewDiagnostics.backend==='cached-movie'?'缓存预览':e.framePreviewDiagnostics.backend==='webgl2'?(e.framePreviewDiagnostics.hardware_accelerated?'GPU 合成':'软件 WebGL'):'CPU 预览'}</Typography.Text>}
      {hasRange&&<Typography.Text type="secondary" className="program-inout-label">导出 {frameLabel(inFrame!,s!.fps)}–{frameLabel(outFrame!,s!.fps)}</Typography.Text>}
      {!sourceOpen&&<Button size="small" className="source-monitor-badge" onClick={()=>setSourceOpen(true)} title="打开源监视器" aria-label={`打开源监视器：${sourceLabel}`}>源 · {sourceLabel}</Button>}
@@ -92,7 +101,7 @@ export function EditingWorkspace({route,navigate}:EditingWorkspaceProps) {
     <div className="program-monitor-row">
      <div className="editor-monitor-screen">
       {e.playbackPlan&&e.playbackPlan.mode!=='cached'&&<ProgramPlayback/>}
-      {e.previewURL&&<video className={`program-video${readyProgram===e.previewURL?'':' is-loading'}`} key={e.previewURL} ref={e.program} crossOrigin="anonymous" preload="auto" src={e.previewURL} aria-label="节目播放器" onPlay={()=>e.setPlaying(true)} onPause={()=>e.setPlaying(false)} onEnded={()=>e.setPlaying(false)} onLoadedMetadata={event=>{if(s)event.currentTarget.currentTime=Math.min(e.head/fpsValue(s.fps),Math.max(0,event.currentTarget.duration-1/fpsValue(s.fps)));}} onLoadedData={event=>{if(!event.currentTarget.seeking){setReadyProgram(e.previewURL!);e.setPlaybackReady(true);}}} onSeeked={()=>{setReadyProgram(e.previewURL!);e.setPlaybackReady(true);}} onError={()=>e.playbackError(Error('缓存预览无法解码'))} onTimeUpdate={event=>{if(s&&readyProgram===e.previewURL&&event.currentTarget.readyState>=1&&!event.currentTarget.seeking)e.setHead(Math.round(event.currentTarget.currentTime*fpsValue(s.fps)),false);}}/>}
+      {e.previewURL&&<video className={`program-video${readyProgram===e.previewURL?'':' is-loading'}`} key={e.previewURL} ref={e.program} crossOrigin="anonymous" preload="auto" src={e.previewURL} aria-label="节目播放器" onPlay={()=>e.setPlaying(true)} onPause={()=>e.setPlaying(false)} onEnded={()=>e.setPlaying(false)} onLoadedMetadata={event=>{if(s)event.currentTarget.currentTime=Math.min(e.headRef.current/fpsValue(s.fps),Math.max(0,event.currentTarget.duration-1/fpsValue(s.fps)));}} onLoadedData={event=>{if(!event.currentTarget.seeking){setReadyProgram(e.previewURL!);e.setPlaybackReady(true);}}} onSeeked={()=>{setReadyProgram(e.previewURL!);e.setPlaybackReady(true);}} onError={()=>e.playbackError(Error('缓存预览无法解码'))} onTimeUpdate={event=>{if(s&&readyProgram===e.previewURL&&event.currentTarget.readyState>=1&&!event.currentTarget.seeking)e.setHead(Math.round(event.currentTarget.currentTime*fpsValue(s.fps)),false);}}/>}
       {e.framePreviewURL&&(e.inspectingFrame||(!e.playbackReady&&(!e.previewURL||readyProgram!==e.previewURL)))&&<img className="program-frame" src={e.framePreviewURL} alt="当前帧预览"/>}
       {e.inspectingFrame&&!e.framePreviewURL&&<div className="program-updating has-frame" role="status">{e.inspectFrameError?<Space size={6}><span>高清帧加载失败</span><Button size="small" onClick={e.refreshPreview}>重试</Button></Space>:'正在加载高清帧'}</div>}
       {!e.previewURL&&!e.framePreviewURL&&!e.playbackPlan&&<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={e.previewLoading?'正在渲染当前帧…':'把资源拖入时间线开始编辑'}/>}
@@ -102,11 +111,11 @@ export function EditingWorkspace({route,navigate}:EditingWorkspaceProps) {
      <ProgramVu media={e.program} element={e.playbackMeter}/>
     </div>
     <Flex gap={6} align="center" className="editor-monitor-controls" wrap>
-     <Button size="small" icon={<StepBackwardOutlined/>} aria-label="节目后退一帧" onClick={()=>e.setHead(e.head-1)}/>
+     <Button size="small" icon={<StepBackwardOutlined/>} aria-label="节目后退一帧" onClick={()=>e.setHead(e.headRef.current-1)}/>
      <Button size="small" icon={e.playing?<PauseCircleOutlined/>:<PlayCircleOutlined/>} onClick={e.play} disabled={!e.playbackReady&&!e.preview}>{e.playing?'暂停':'播放'}</Button>
-     <Button size="small" icon={<StepForwardOutlined/>} aria-label="节目前进一帧" onClick={()=>e.setHead(e.head+1)}/>
+     <Button size="small" icon={<StepForwardOutlined/>} aria-label="节目前进一帧" onClick={()=>e.setHead(e.headRef.current+1)}/>
      <Button size="small" disabled={!e.playbackReady} onClick={e.inspectFrame}>{e.inspectingFrame?'关闭高清帧':'查看高清帧'}</Button>
-     {s?<TimecodeField label="节目时间码" frame={e.head} rate={s.fps} onSeek={frame=>e.setHead(frame)}/>:<Typography.Text code>--:--:--:--</Typography.Text>}
+     {s?<ProgramTimecode rate={s.fps} onSeek={frame=>e.setHead(frame)}/>:<Typography.Text code>--:--:--:--</Typography.Text>}
      <Button size="small" onClick={()=>e.marker('in')}>入点 I</Button>
      <Button size="small" onClick={()=>e.marker('out')}>出点 O</Button>
      <Button size="small" icon={<ExportOutlined/>} disabled={!e.view||e.pending||e.exportStatus.active} onClick={()=>void e.exportVideo().catch(()=>{})}>导出当前范围</Button>

@@ -5,7 +5,7 @@ import {api} from '../api';
 import {skillApi} from '../skillApi';
 import {timelineApi} from '../timelineApi';
 import {useProjectWorkspace} from '../projectWorkspace';
-import {useSequenceEditor} from '../sequenceEditor';
+import {useSequenceEditorState} from '../sequenceEditor';
 import {codeClipColors,codeDescription,rebaseCodeDescription,selectedCodeClips} from '../codeClips';
 import {frameLabel,type TimelineClip,type FrameRate} from '../timelineContracts';
 import {useShotCards} from '../shotcraftApi';
@@ -40,7 +40,7 @@ function CodeScriptField({label,value,disabled,clip,rate,onChange,onSeek}:{label
 
 type Draft={text:string;base:string;revision:number;at:number};
 export function CodeClipWorkbench({active,navigate}:{active:boolean;navigate:(route:Partial<RouteState>)=>void}){
- const p=useProjectWorkspace(),e=useSequenceEditor(),client=useQueryClient(),sequence=e.view?.sequence;
+ const p=useProjectWorkspace(),e=useSequenceEditorState(),client=useQueryClient(),sequence=e.view?.sequence;
  const [drafts,setDrafts]=useState<Record<string,Draft>>({}),[busy,setBusy]=useState(false),[failure,setFailure]=useState(''),[execution,setExecution]=useState<'builtin'|'external'>('external');
  const draftRef=useRef(drafts);draftRef.current=drafts;
  const failedDraft=useRef('');
@@ -113,7 +113,7 @@ export function CodeClipWorkbench({active,navigate}:{active:boolean;navigate:(ro
      <Typography.Text type="secondary">{frameLabel(clip.at,sequence!.fps)} · {track.name}{track.locked?' · 已锁定':''}</Typography.Text>
      {clip.code?.description_error&&<Alert type="warning" message={clip.code.description_error}/>}
      <CodeScriptField label={`代码条脚本 ${i+1} ${clip.name}`} value={value} disabled={track.locked||busy} clip={clip} rate={sequence!.fps} onSeek={e.setHead} onChange={text=>{setDrafts(old=>({...old,[clip.id]:{...(old[clip.id]??{base:codeDescription(clip,sequence!.fps),revision:clip.code?.revision??0,at:clip.at}),text}}));}}/>
-     <Space wrap>{(['音量','移动','旋转','缩放','透明度','字幕'] as const).map(kind=><Button key={kind} size="small" disabled={track.locked||busy} onClick={()=>{const time=frameLabel(Math.max(clip.at,Math.min(e.head,clip.at+clip.duration-1)),sequence!.fps),block=directiveTemplate(kind).replace('时间:条内0f',`时间:${time}`);setDrafts(old=>({...old,[clip.id]:{...(old[clip.id]??{base:value,revision:clip.code?.revision??0,at:clip.at}),text:value+'\n'+block}}));}}>插入{kind}指令</Button>)}</Space>
+     <Space wrap>{(['音量','移动','旋转','缩放','透明度','字幕'] as const).map(kind=><Button key={kind} size="small" disabled={track.locked||busy} onClick={()=>{const time=frameLabel(Math.max(clip.at,Math.min(e.headRef.current,clip.at+clip.duration-1)),sequence!.fps),block=directiveTemplate(kind).replace('时间:条内0f',`时间:${time}`);setDrafts(old=>({...old,[clip.id]:{...(old[clip.id]??{base:value,revision:clip.code?.revision??0,at:clip.at}),text:value+'\n'+block}}));}}>插入{kind}指令</Button>)}</Space>
      <Typography.Paragraph type="secondary" role="status">{autoSaving?'正在自动保存…':drafts[clip.id]&&drafts[clip.id].text!==drafts[clip.id].base?'草稿待保存；无效指令不会改变当前画面':clip.code?.description!==clip.code?.generated_description?'描述已保存，待重新生成画面':'参数与字幕已应用'}</Typography.Paragraph>
      {run&&<Typography.Paragraph role="status">{working?(run.execution_mode==='external_mcp'?'等待外部Agent处理':'Agent处理中'):run.state==='succeeded'?(clip.code?.description===clip.code?.generated_description?'已应用':'本条未应用，草稿保留'):run.state==='cancelled'?'任务已取消':'生成未完成，可重试'}{run.reason?` · ${run.reason}`:''}</Typography.Paragraph>}
      <Space wrap>{!working&&run?.code_candidates?.[clip.id]&&<Button size="small" disabled={track.locked} onClick={()=>perform(async()=>{const operation=run.code_candidates![clip.id];if(operation.type!=='code.replace'||operation.clip_ids?.[0]!==clip.id)throw Error('保留结果与目标不匹配');await e.command([operation],'应用保留的代码画面');})}>应用保留结果</Button>}{working&&<Button size="small" onClick={()=>perform(async()=>{const latest=await skillApi.run(run.id);await skillApi.action(run.id,'cancel',latest.version);await runs.refetch();})}>停止生成</Button>}{!clip.code?.description&&!working&&<Button size="small" onClick={()=>perform(async()=>launch([clip],'describe'))}>重试补齐描述</Button>}</Space>

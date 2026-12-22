@@ -302,7 +302,7 @@ class StageChainTest(unittest.TestCase):
                         import wave
                         with wave.open(str(out_path), 'wb') as audio:
                             audio.setnchannels(2); audio.setsampwidth(2); audio.setframerate(48000)
-                            audio.writeframes(b'\x00' * (48000 * 2 * 2))
+                            audio.writeframes(b'\x00' * (int(48000 * 2.5) * 2 * 2))
                     return ""
 
             with self.assertRaisesRegex(StageFailure, "speech duration 2.500s exceeds window 0.500s"):

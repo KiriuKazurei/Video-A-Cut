@@ -11,7 +11,7 @@ import type { RouteState } from '../navigation';
 import { drawRoute } from '../drawContracts';
 import { ScriptDeliveryPanel } from './ScriptDeliveryPanel';
 import { ScriptCompletion } from './ScriptCompletion';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { timelineApi } from '../timelineApi';
 import type { ReferenceCandidate, ScriptReference } from '../timelineContracts';
 import { candidateLabel, insertReference, rebaseReferences, synchronizeReferenceNames } from '../scriptReferences';
@@ -23,7 +23,7 @@ import { scriptAgentHandoff } from '../scriptWorkbench';
 export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = true, readOnly = false, variant = 'page' }: { assetId: string; navigate?: (route: Partial<RouteState>) => void; selectedScriptId?: string; active?: boolean; readOnly?:boolean; /** dock = compact side panel; timeline stays primary */ variant?: 'page' | 'dock' }) {
   const client = useQueryClient();
   const projectWorkspace = useProjectWorkspace();
-  const sequenceEditor=useSequenceEditor();
+  const sequenceEditor=useSequenceEditorState();
   const projectId=projectWorkspace.session?.document?.project.id ?? '';
   const directory=useQuery({queryKey:['reference-directory',projectWorkspace.session?.id,sequenceEditor.sequenceId],queryFn:({signal})=>timelineApi.references(projectId,sequenceEditor.sequenceId,signal),enabled:!!projectId,retry:false});
   const list = useQuery({ queryKey: ['scripts', assetId], queryFn: () => api.listScripts(assetId), retry: false });

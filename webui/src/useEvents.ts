@@ -1,5 +1,5 @@
 import { apiURL } from './runtimeUrl.ts';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { ConnectionStatus } from './types';
 import {
@@ -16,6 +16,50 @@ import {
 } from './queryRefresh';
 
 export const EVENTS_PATH = '/api/events';
+
+let sharedEventStatus: ConnectionStatus = 'disconnected';
+const eventStatusByInstance = new Map<symbol, ConnectionStatus>();
+const eventStatusListeners = new Set<() => void>();
+
+function recomputeEventStatus() {
+  let next: ConnectionStatus = 'disconnected';
+  for (const value of eventStatusByInstance.values()) {
+    if (value === 'connected') {
+      next = 'connected';
+      break;
+    }
+    next = value;
+  }
+  if (sharedEventStatus === next) return;
+  sharedEventStatus = next;
+  eventStatusListeners.forEach((listener) => listener());
+}
+
+function setInstanceEventStatus(token: symbol, next: ConnectionStatus) {
+  eventStatusByInstance.set(token, next);
+  recomputeEventStatus();
+}
+
+function clearInstanceEventStatus(token: symbol) {
+  if (!eventStatusByInstance.delete(token)) return;
+  recomputeEventStatus();
+}
+
+function subscribeEventStatus(listener: () => void) {
+  eventStatusListeners.add(listener);
+  return () => {
+    eventStatusListeners.delete(listener);
+  };
+}
+
+/** 只读观测当前全局 SSE 连接状态，用于已连 SSE 时放宽兜底轮询频率。 */
+export function useEventConnectionStatus(): ConnectionStatus {
+  return useSyncExternalStore(
+    subscribeEventStatus,
+    () => sharedEventStatus,
+    () => 'disconnected'
+  );
+}
 
 /** useEvents 的可调参数：连接端点与退避策略。 */
 export interface UseEventsOptions {
@@ -212,6 +256,20 @@ export function useEvents(
       source.close();
     };
   }, [queryClient, url, baseDelayMs, maxDelayMs, maxRetries, generation, clearRetryTimer]);
+
+  const instanceTokenRef = useRef<symbol | null>(null);
+  if (instanceTokenRef.current === null) {
+    instanceTokenRef.current = Symbol('events');
+  }
+
+  useEffect(() => {
+    setInstanceEventStatus(instanceTokenRef.current!, status);
+  }, [status]);
+
+  useEffect(() => {
+    const token = instanceTokenRef.current!;
+    return () => clearInstanceEventStatus(token);
+  }, []);
 
   return {
     status,

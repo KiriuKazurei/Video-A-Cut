@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, Flex, Input, Select, Typography } from 'antd';
-import { useSequenceEditor } from '../sequenceEditor';
+import { useSequenceEditorState } from '../sequenceEditor';
 import { errorText } from './ui';
 import { scriptTimelineStarts, type ScriptDocument, type ScriptSegment } from '../scriptWorkbench';
 import { fpsValue, frameLabel, parseTimecode } from '../timelineContracts';
@@ -17,7 +17,7 @@ export function ScriptTimelineMarkers({ canEdit, document, segments, onInsert }:
   segments: ScriptSegment[];
   onInsert: (token: string) => void;
 }) {
-  const e = useSequenceEditor();
+  const e = useSequenceEditorState();
   const s = e.view?.sequence;
   const [label, setLabel] = useState('');
   const [time, setTime] = useState('');

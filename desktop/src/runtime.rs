@@ -12,7 +12,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -248,6 +251,7 @@ struct Pipeline {
     data: PathBuf,
     base: String,
     path: std::ffi::OsString,
+    preflight_log: Mutex<()>,
 }
 impl Drop for Pipeline {
     fn drop(&mut self) {
@@ -356,29 +360,10 @@ impl Pipeline {
             data: config.data_directory.clone(),
             base: String::new(),
             path,
+            preflight_log: Mutex::new(()),
         };
         p.journal("starting")?;
-        p.check(config)?;
-
-        let manifest_path =
-            PathBuf::from(format!("{}.runtime.json", config.control_binary.display()));
-        let manifest: Value = read_json(&manifest_path)?;
-        if manifest["schema_version"] != 1 {
-            return Err("Go 程序清单格式不兼容".into());
-        }
-        let mut binary = File::open(&config.control_binary).map_err(|e| e.to_string())?;
-        let mut hash = Sha256::new();
-        let mut chunk = [0u8; 65536];
-        loop {
-            let count = binary.read(&mut chunk).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&chunk[..count]);
-        }
-        if format!("{:x}", hash.finalize()) != manifest["binary_sha256"].as_str().unwrap_or("") {
-            return Err("Go 程序与版本清单不匹配，请重新构建".into());
-        }
+        let manifest = p.check_and_verify_manifest(config)?;
         let schemas = manifest["schema_versions"]
             .as_array()
             .ok_or("版本清单缺少数据库迁移信息")?
@@ -479,6 +464,7 @@ impl Pipeline {
         }
         let client = client()?;
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut delay = Duration::from_millis(5);
         loop {
             if client
                 .get(format!("{}/api/runtime/activity", p.base))
@@ -491,7 +477,8 @@ impl Pipeline {
             if Instant::now() > deadline {
                 return Err("后台服务未能就绪".into());
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(100));
         }
         let port = url.port().filter(|p| *p >= 1024).ok_or("后台端口无效")?;
         if http_addr != "127.0.0.1:0" && http_addr != format!("127.0.0.1:{port}") {
@@ -611,53 +598,114 @@ impl Pipeline {
         Ok(p)
     }
 
+    fn append_preflight_err(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let _guard = self.preflight_log.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut log) = log_file(&self.directory.join("preflight.err")) {
+            let _ = log.write_all(bytes);
+            if !bytes.ends_with(b"\n") {
+                let _ = log.write_all(b"\n");
+            }
+        }
+    }
+
     fn output(&self, command: &mut Command) -> Result<Vec<u8>, String> {
+        self.output_with_cancel(command, None)
+            .map_err(PreflightError::into_message)
+    }
+
+    fn output_with_cancel(
+        &self,
+        command: &mut Command,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, PreflightError> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(PreflightError::Cancelled);
+        }
         command
             .env("PATH", &self.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::from(log_file(
-                &self.directory.join("preflight.err"),
-            )?));
-        let mut child = self.job.spawn(command).map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take().ok_or("无法读取环境检查结果")?;
-        let read = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = BufReader::new(stdout)
-                .take(4 * 1024 * 1024)
-                .read_to_end(&mut bytes);
-            bytes
-        });
+            .stderr(Stdio::piped());
+        let mut child = self
+            .job
+            .spawn(command)
+            .map_err(|e| PreflightError::Failed(e.to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| PreflightError::Failed("无法读取环境检查结果".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| PreflightError::Failed("无法读取环境检查错误流".into()))?;
+        let read_out =
+            thread::spawn(move || read_bounded_and_drain(BufReader::new(stdout), 4 * 1024 * 1024));
+        let read_err =
+            thread::spawn(move || read_bounded_and_drain(BufReader::new(stderr), 1024 * 1024));
         let deadline = Instant::now() + Duration::from_secs(40);
+        let mut delay = Duration::from_millis(5);
         loop {
-            match child.try_wait().map_err(|e| e.to_string())? {
+            match child
+                .try_wait()
+                .map_err(|e| PreflightError::Failed(e.to_string()))?
+            {
                 Some(status) => {
-                    let bytes = read.join().unwrap_or_default();
+                    let bytes = read_out.join().unwrap_or_default();
+                    let err_bytes = read_err.join().unwrap_or_default();
+                    self.append_preflight_err(&err_bytes);
                     if status.success() {
                         return Ok(bytes);
                     }
-                    if let Ok(mut log) = log_file(&self.directory.join("preflight.err")) {
-                        let _ = log.write_all(&bytes);
-                    }
-                    return Err("环境或数据库检查失败，请查看 preflight.err".into());
+                    self.append_preflight_err(&bytes);
+                    return Err(PreflightError::Failed(
+                        "环境或数据库检查失败，请查看 preflight.err".into(),
+                    ));
+                }
+                None if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(PreflightError::Cancelled);
                 }
                 None if Instant::now() > deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("本地环境检查超时".into());
+                    // Do not join reader threads here: a leaked grandchild holding
+                    // the write end of stdout/stderr would block Pipeline::drop
+                    // from terminating the Job Object.
+                    return Err(PreflightError::Failed("本地环境检查超时".into()));
                 }
-                None => thread::sleep(Duration::from_millis(50)),
+                None => {
+                    thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(50));
+                }
             }
         }
     }
-    fn check(&self, cfg: &Config) -> Result<(), String> {
-        self.output(Command::new(&cfg.python).args([
-            "-c",
-            "import sys,sqlite3; assert sys.version_info >= (3,11)",
-        ]))?;
-        self.output(Command::new(&cfg.node).args(["-e","let [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=12)?0:1)"]))?;
-        self.output(Command::new(&cfg.ffmpeg).arg("-version"))?;
-        self.output(Command::new(&cfg.ffprobe).arg("-version"))?;
+    fn verify_control_manifest(cfg: &Config) -> Result<Value, String> {
+        let manifest_path = PathBuf::from(format!("{}.runtime.json", cfg.control_binary.display()));
+        let manifest: Value = read_json(&manifest_path)?;
+        if manifest["schema_version"] != 1 {
+            return Err("Go 程序清单格式不兼容".into());
+        }
+        let mut binary = File::open(&cfg.control_binary).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            let count = binary.read(&mut chunk).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&chunk[..count]);
+        }
+        if format!("{:x}", hash.finalize()) != manifest["binary_sha256"].as_str().unwrap_or("") {
+            return Err("Go 程序与版本清单不匹配，请重新构建".into());
+        }
+        Ok(manifest)
+    }
+    fn check_and_verify_manifest(&self, cfg: &Config) -> Result<Value, String> {
         for path in [
             cfg.resource_root
                 .join("workers/python/vac_worker/__main__.py"),
@@ -670,7 +718,64 @@ impl Pipeline {
                 return Err(format!("缺少本地运行资源：{}", path.display()));
             }
         }
-        Ok(())
+        let cancel = AtomicBool::new(false);
+        let run_check = |mut cmd: Command| -> Result<(), PreflightError> {
+            let result = self.output_with_cancel(&mut cmd, Some(&cancel));
+            if result.is_err() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            result.map(|_| ())
+        };
+        thread::scope(|scope| {
+            let py = scope.spawn(|| {
+                let mut cmd = Command::new(&cfg.python);
+                cmd.args([
+                    "-c",
+                    "import sys,sqlite3; assert sys.version_info >= (3,11)",
+                ]);
+                run_check(cmd)
+            });
+            let node = scope.spawn(|| {
+                let mut cmd = Command::new(&cfg.node);
+                cmd.args([
+                    "-e",
+                    "let [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=12)?0:1)",
+                ]);
+                run_check(cmd)
+            });
+            let ffmpeg = scope.spawn(|| {
+                let mut cmd = Command::new(&cfg.ffmpeg);
+                cmd.arg("-version");
+                run_check(cmd)
+            });
+            let ffprobe = scope.spawn(|| {
+                let mut cmd = Command::new(&cfg.ffprobe);
+                cmd.arg("-version");
+                run_check(cmd)
+            });
+            let manifest = scope.spawn(|| {
+                let result = Self::verify_control_manifest(cfg).map_err(PreflightError::Failed);
+                if result.is_err() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                result
+            });
+            let join_check = |handle: thread::ScopedJoinHandle<'_, Result<(), PreflightError>>| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(PreflightError::Failed("环境检查线程异常中止".into())))
+            };
+            let checks = [
+                join_check(py),
+                join_check(node),
+                join_check(ffmpeg),
+                join_check(ffprobe),
+            ];
+            let manifest = manifest
+                .join()
+                .unwrap_or_else(|_| Err(PreflightError::Failed("清单校验线程异常中止".into())));
+            select_preflight_result(checks, manifest)
+        })
     }
     fn journal(&self, status: &str) -> Result<(), String> {
         write_json(
@@ -827,6 +932,51 @@ fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     }
     result
 }
+enum PreflightError {
+    Cancelled,
+    Failed(String),
+}
+
+impl PreflightError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Cancelled => "本地环境检查已取消".into(),
+            Self::Failed(message) => message,
+        }
+    }
+}
+
+fn select_preflight_result<T>(
+    checks: impl IntoIterator<Item = Result<(), PreflightError>>,
+    manifest: Result<T, PreflightError>,
+) -> Result<T, String> {
+    let mut cancelled = false;
+    for check in checks {
+        match check {
+            Ok(()) => {}
+            Err(PreflightError::Failed(message)) => return Err(message),
+            Err(PreflightError::Cancelled) => cancelled = true,
+        }
+    }
+    match manifest {
+        Ok(value) => {
+            if cancelled {
+                Err(PreflightError::Cancelled.into_message())
+            } else {
+                Ok(value)
+            }
+        }
+        Err(err) => Err(err.into_message()),
+    }
+}
+
+fn read_bounded_and_drain<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = reader.by_ref().take(limit as u64).read_to_end(&mut bytes);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    bytes
+}
+
 fn log_file(path: &Path) -> Result<File, String> {
     plain_path(path)?;
     OpenOptions::new()
@@ -904,5 +1054,31 @@ mod endpoint_tests {
             .unwrap();
             assert_eq!(persisted_http_addr(&data).unwrap(), "127.0.0.1:0");
         }
+    }
+    #[test]
+    fn read_bounded_and_drain_caps_memory_and_drains_remaining_stream() {
+        let payload = vec![b'x'; 256];
+        let mut cursor = std::io::Cursor::new(payload);
+        let captured = read_bounded_and_drain(&mut cursor, 64);
+        assert_eq!(captured.len(), 64);
+        assert_eq!(cursor.position(), 256);
+    }
+    #[test]
+    fn preflight_result_prefers_root_cause_over_cancellation() {
+        let err = select_preflight_result::<()>(
+            [Err(PreflightError::Cancelled), Ok(())],
+            Err(PreflightError::Failed("Go 程序与版本清单不匹配，请重新构建".into())),
+        )
+        .unwrap_err();
+        assert_eq!(err, "Go 程序与版本清单不匹配，请重新构建");
+        let err = select_preflight_result::<()>(
+            [
+                Err(PreflightError::Cancelled),
+                Err(PreflightError::Failed("环境或数据库检查失败，请查看 preflight.err".into())),
+            ],
+            Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "环境或数据库检查失败，请查看 preflight.err");
     }
 }
