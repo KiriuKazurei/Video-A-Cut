@@ -3,6 +3,7 @@ import {parameterValue,parameterExpression} from './code-parameters.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { runTool, probeMedia } from './media.mjs';
 import { normalizeSequenceEncode, sequenceEncodeThreads, sequenceEncodeTimeoutMs, sequenceFilterThreads, sequenceVideoCodecArgs, srtDocument } from './sequence-encode.mjs';
@@ -447,7 +448,7 @@ export async function renderSequence(input,{run=runTool,probe=probeMedia,prepare
  let media,sha256;
  try {
   if(streamSpec) {
-   const stage=await mkdtemp(join(output,'.draw-stream-'));
+   const stage=await mkdtemp(join(tmpdir(),'vac-draw-stream-'));
    try {await encodeDrawStream(args,{...streamSpec,output_dir:stage,timeoutMs,signal});}
    finally {await rm(stage,{recursive:true,force:true});}
   } else await run('ffmpeg',args,{timeoutMs,signal});

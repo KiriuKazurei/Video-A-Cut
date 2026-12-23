@@ -336,7 +336,7 @@ export function TtsWorkspace({ active, route, navigate, onReturnToScript }: { ac
 
       <Card title="声音控制台" size="small" className="tts-controls">
         <Form layout="vertical">
-          <Form.Item label="TTS 引擎"><Segmented block aria-label="TTS 引擎" value={settings.engine} options={Object.entries(ENGINE_LABELS).map(([value, label]) => ({ value, label }))}
+          <Form.Item label="TTS 引擎"><Segmented className="tts-engine-segmented" aria-label="TTS 引擎" value={settings.engine} options={Object.entries(ENGINE_LABELS).map(([value, label]) => ({ value, label }))}
             onChange={v => { const next: TtsSettings = v === 'stepfun' ? { ...DEFAULT_TTS_SETTINGS } : v === 'openai'
               ? { ...DEFAULT_TTS_SETTINGS, engine: 'openai', endpoint: '', model: '', voice: '', token_env: '' }
               : v === 'http-get'

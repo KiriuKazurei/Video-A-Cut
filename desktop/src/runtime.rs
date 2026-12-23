@@ -1067,14 +1067,18 @@ mod endpoint_tests {
     fn preflight_result_prefers_root_cause_over_cancellation() {
         let err = select_preflight_result::<()>(
             [Err(PreflightError::Cancelled), Ok(())],
-            Err(PreflightError::Failed("Go 程序与版本清单不匹配，请重新构建".into())),
+            Err(PreflightError::Failed(
+                "Go 程序与版本清单不匹配，请重新构建".into(),
+            )),
         )
         .unwrap_err();
         assert_eq!(err, "Go 程序与版本清单不匹配，请重新构建");
         let err = select_preflight_result::<()>(
             [
                 Err(PreflightError::Cancelled),
-                Err(PreflightError::Failed("环境或数据库检查失败，请查看 preflight.err".into())),
+                Err(PreflightError::Failed(
+                    "环境或数据库检查失败，请查看 preflight.err".into(),
+                )),
             ],
             Ok(()),
         )

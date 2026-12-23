@@ -547,8 +547,10 @@ button.timeline-clip:focus-visible { outline: 2px solid var(--vac-on-media); out
   }
 }
 /* Independent TTS workspace: the mixer uses the existing dark theme tokens. */
-.tts-console-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr) 340px; gap: var(--vac-section-gap); align-items: start; }
+.tts-console-grid { display: grid; grid-template-columns: 200px minmax(0, 1fr) 400px; gap: var(--vac-section-gap); align-items: start; }
 .tts-console-grid > *, .tts-text-column { min-width: 0; }
+.tts-engine-segmented { max-width: 100%; overflow-x: auto; }
+.tts-engine-segmented .ant-segmented-item-label { padding-inline: 8px; font-size: var(--vac-font-sm); }
 .tts-text-column { display: grid; gap: var(--vac-stack-gap); }
 .tts-template-button { text-align: left; height: auto; white-space: normal; overflow-wrap: anywhere; padding-inline: 4px; }
 .tts-template-selected { background: var(--vac-selected, color-mix(in srgb, var(--vac-accent) 12%, transparent)); }
@@ -1011,7 +1013,7 @@ body code, body .ant-typography code { font-size: 12px; }
 .settings-policy-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .settings-policy-row .ant-switch { flex: none; }
 .settings-policy-row .ant-typography { margin-bottom: 8px; line-height: var(--vac-line-read); }
-.settings-save-bar { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0 4px; border-top: 1px solid var(--vac-border); background: var(--vac-panel); }
+.settings-save-bar { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 16px -12px -12px; padding: 12px; border-top: 1px solid var(--vac-border); background: var(--vac-panel); }
 .settings-workspace .settings-config-code { font-family: ui-monospace, Consolas, monospace; line-height: 1.65; }
 .settings-workspace .ant-list-item-meta-description { line-height: var(--vac-line-read); }
 .settings-workspace .status-monitor .ant-list-item { align-items: flex-start; flex-wrap: wrap; gap: 8px; padding-block: 8px; }
@@ -1022,6 +1024,7 @@ body code, body .ant-typography code { font-size: 12px; }
  .settings-sidebar { position: static; }
  .settings-page-heading { align-items: flex-start; }
  .settings-workspace .preparation-panel > .ant-card-body { padding: 16px; }
+ .settings-save-bar { margin: 16px -16px -16px; padding: 12px 16px; }
  .settings-workspace .profile-picker > .ant-form-item:first-child { flex-basis: 100% !important; width: auto !important; }
 }
 @media (prefers-reduced-motion: reduce) {

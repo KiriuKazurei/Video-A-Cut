@@ -1,6 +1,6 @@
 # 测试维护说明
 
-更新：2026-11-06。本文是既有测试权威入口，主文档为[项目](../docs/项目文档.md)、[计划](../docs/计划文档.md)、[接口](../docs/接口文档.md)及[架构功能详解](../docs/架构与功能详解.md)。统一多轨编辑沿用现有工程、媒体、前端、Worker 和原生桌面套件，不删除测试源码/样本，不执行产品数据清理。
+更新：2026-12-23。本文是既有测试权威入口，主文档为[项目](../docs/项目文档.md)、[计划](../docs/计划文档.md)、[接口](../docs/接口文档.md)及[架构功能详解](../docs/架构与功能详解.md)。统一多轨编辑沿用现有工程、媒体、前端、Worker 和原生桌面套件，不删除测试源码/样本，不执行产品数据清理。
 
 ## P0 节目帧与受控导入（2026-11-26）
 
@@ -26,11 +26,11 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 
 ## 1. 统一规则与源码身份
 
-版本取 desktop/tauri.conf.json，当前0.6.0。测试生成物只放 `.run-data/tests/<完整版本号>/`；固定媒体在 `workers/node/timeline-cli/fixtures/media/`。原录像、正式业务数据、签名密钥、正常开发依赖与 test-support/legacy 恢复副本不属于测试生成物。
+版本取 desktop/tauri.conf.json，当前 0.6.2。测试生成物只放 `.run-data/tests/<完整版本号>/`；固定媒体在 `workers/node/timeline-cli/fixtures/media/`。原录像、正式业务数据、签名密钥、正常开发依赖与 test-support/legacy 恢复副本不属于测试生成物。
 
 `scripts/TestWorkspace.ps1` 统一设置 VAC_TEST_ROOT/VAC_TEST_OUTPUT、TEMP/TMP/TMPDIR、Go/npm 缓存、禁 Python 写缓存及离线 Go。支持 go/python/webui/pipeline/timeline/exporter/guard/workspace/custom。`webui` 现在调用完整 `npm run test:unit`，同时执行样式检查；旧基础子集退出受管默认入口。保留 `pipeline` 作为有明确范围的定向入口。
 
-当前整合源码为 `E:/AI/Video Auto Cut/.run-data/worktrees/integrate-remote-20261029`，分支 `codex/integrate-remote-20261029`，当前基线`b135ad0`，应用 `0.6.0`。本地`checkpoint/0.4.0-before-script-syntax`保留原基线。原根和其他旧工作树保留不同源码，不能用旧根 HEAD 或端口健康证明当前代码。`custom` 的 WorkingDirectory 必须明确；新摘要从实际执行目录记录 head/working_directory，旧摘要若只记录runner身份仍按历史边界解释。
+当前整合源码为 `E:/AI/Video Auto Cut/.run-data/worktrees/integrate-remote-20261029`，当前分支 `codex/develop`（原整合自 `codex/integrate-remote-20261029`），应用 `0.6.2`。本地 `checkpoint/0.4.0-before-script-syntax` 保留原基线。原根和其他旧工作树保留不同源码，不能用旧根 HEAD 或端口健康证明当前代码。`custom` 的 WorkingDirectory 必须明确；新摘要从实际执行目录记录 head/working_directory，旧摘要若只记录runner身份仍按历史边界解释。
 
 自定义检查使用稳定 `-TestName`，例如 `go-core`、`go-code-service`、`browser-editor`、`doc-contracts`。日志写入 `artifacts/custom/<TestName>/output.log`，summary按 `custom/<TestName>` 分开保存；不同检查互不覆盖，也不把无关检查的通过记成先前失败已修复。不按日期或每次重跑新建StorageRoot；同一检查重复使用同一名称。未命名旧custom结果保留溯源，不作为全套结论。
 
@@ -38,6 +38,7 @@ service 的两个失败都是既有环境问题，本轮没有改导出链路：
 
 | 能力 | 维护位置与入口 | 本轮处置 |
 | --- | --- | --- |
+| 0.6.2 全栈性能优化与模拟验收（Batch 1–3） | 受管 custom `sim-accept-mcp-sdk` / `sim-accept-mcp-mixed` / `sim-accept-mcp-drawrt` / `sim-accept-service` / `sim-accept-node-stream`、`python`（182 项）、`webui`（`tsc` + `vite build` + 73 项）、Desktop `cargo test --offline --locked endpoint_tests` + `cargo fmt` | 2026-12-23 完成：Batch 1–3 全部通过并捕修 Windows 深路径 `MAX_PATH` 绘制流临时目录回归（改用 `tmpdir()`）及 Rust 格式。本地 Chrome 4 项 smoke 确认均为历史断言/夹具漂移（非本次回归），真实外部模型质量、原生桌面打包与人工观感单独待验，明细见[计划](../docs/计划文档.md)。 |
 | 动态设计指南与剪辑质量 | Go `internal/skill/builtin_draw_test.go`、`service/skill_phase3_quality_test.go`，Python `tests/test_skill_runtime.py` | 覆盖三份指南字节一致性、执行包挂载、禁用标记、绘制与代码目标按需注入，以及横竖屏字幕行宽、字号、多行、内嵌字幕、短镜头与静态长镜头的边界和排除条件。模型桩只验证提示词。 |
 | 结构化交付与帧复核 | Go `service/skill_program_test.go`、`service/skill_phase1_delivery_test.go`、`mcpserver/skill_run_test.go`、Python `tests/test_skill_runtime.py` | 0.6.2 覆盖有无字幕时的正式导出、Agent 脱敏与桌面 SRT 路径、同版多时间点复核、批量严格互斥/限额/原子失败与内置 Agent 批量提图及 3 MiB 预算，以及真实 SDK 有序多图、非法批量与计数。复用原有 FFmpeg、Node、Python 和媒体夹具，验证状态见[计划](../docs/计划文档.md)。 |
 | 工程编辑版本与后台通知 | Go `service/tts_test.go`、`project_timeline_test.go`、`project_draw_test.go` | 设置 `VAC_TTS_TEST_PYTHON` 时，使用回环 WAV 夹具、Python 和 FFmpeg 验证试听完成后按旧读数复制及保存重开。纯 Go 用例覆盖任务通知后两个并发复制请求，内置 Agent 用例覆盖过期绘制写入。 |
