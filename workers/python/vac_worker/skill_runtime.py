@@ -214,10 +214,10 @@ def transcribe(request):
     duration = request['end']-request['start']
     if not finite(duration, .1, 1800):
         raise ToolFailure('transcription_window_limit')
-    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(request['start']),
-         '-i', str(source), '-t', str(duration), '-vn', '-ac', '1', '-ar', '16000',
-         '-c:a', 'pcm_s16le', str(audio)])
     try:
+        run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(request['start']),
+             '-i', str(source), '-t', str(duration), '-vn', '-ac', '1', '-ar', '16000',
+             '-c:a', 'pcm_s16le', str(audio)])
         if audio.stat().st_size > 60*1024*1024:
             raise ToolFailure('transcription_byte_budget')
         if local:

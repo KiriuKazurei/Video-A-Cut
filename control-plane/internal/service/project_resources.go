@@ -779,6 +779,10 @@ func (s *Service) stopProjectTasks(ctx context.Context) error {
 			if _, err = s.UpdateSkillRun(ctx, "human:workspace", r.ID, "cancel", r.Version); err != nil {
 				return err
 			}
+		} else if r.SequenceID != "" {
+			if err = s.releaseTaskTrackLocks(ctx, r.ProjectID, r.SequenceID, r.ID); err != nil {
+				return err
+			}
 		}
 	}
 	previews, err := s.st.ListTTSPreviews(ctx)

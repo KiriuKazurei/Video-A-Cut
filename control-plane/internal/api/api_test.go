@@ -62,8 +62,9 @@ func TestExternalAgentStatusEventsDoNotDirtyProject(t *testing.T) {
 	if err != nil || before.Revision != after.Revision || before.Dirty != after.Dirty {
 		t.Fatalf("telemetry changed AVP: before %+v after %+v err %v", before, after, err)
 	}
+	srv.svc.ObserveExternalAgent(service.ExternalAgentIdentity{ID: "exporter", Name: "exporter", Transport: "worker_mcp"}, "ping", "")(false)
 	rec := get(t, srv, "/api/agents/status")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"agent_id":"observed"`) {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"agent_id":"observed"`) || !strings.Contains(rec.Body.String(), `"kind":"external_agent"`) || !strings.Contains(rec.Body.String(), `"kind":"internal_worker"`) {
 		t.Fatalf("status snapshot: %s", rec.Body.String())
 	}
 }

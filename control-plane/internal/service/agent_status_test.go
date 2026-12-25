@@ -80,3 +80,20 @@ func TestExternalAgentStatusBoundedAndConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalAgentStatusClassifiesExternalAndInternalWorkers(t *testing.T) {
+	s := New(nil)
+	s.ObserveExternalAgent(ExternalAgentIdentity{ID: "ext-1", Name: "Codex", Version: "1.0", Transport: "desktop_mcp"}, "initialize", "")(false)
+	s.ObserveExternalAgent(ExternalAgentIdentity{ID: "worker-1", Name: "recognizer", Version: "0.6.2", Transport: "worker_mcp"}, "tools/call", "tasks.claim")(false)
+	report := s.ExternalAgentStatus()
+	if len(report.Agents) != 2 {
+		t.Fatalf("want 2 observed entries, got %+v", report.Agents)
+	}
+	kinds := map[string]string{}
+	for _, item := range report.Agents {
+		kinds[item.ID] = item.Kind
+	}
+	if kinds["ext-1"] != "external_agent" || kinds["worker-1"] != "internal_worker" {
+		t.Fatalf("unexpected client kinds: %+v", kinds)
+	}
+}

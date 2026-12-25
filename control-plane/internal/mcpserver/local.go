@@ -119,27 +119,36 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 	}
 	l.mu.Lock()
 	now := time.Now()
+	var expired []string
 	for id, old := range l.sessions {
 		if now.Sub(old.touched) > localSessionTTL {
 			delete(l.sessions, id)
-			svc.ExpireExternalAgent(old.agent.ID)
+			expired = append(expired, old.agent.ID)
+		}
+	}
+	notifyExpired := func() {
+		for _, id := range expired {
+			svc.ExpireExternalAgent(id)
 		}
 	}
 	session, exists := l.sessions[sessionID]
 	if sessionID != "" && !exists {
 		l.mu.Unlock()
+		notifyExpired()
 		http.Error(w, "MCP session expired; reconnect and claim the run when its lease permits", http.StatusNotFound)
 		return
 	}
 	if r.Method == http.MethodDelete {
 		if !exists {
 			l.mu.Unlock()
+			notifyExpired()
 			http.Error(w, "Mcp-Session-Id required", http.StatusBadRequest)
 			return
 		}
 		delete(l.sessions, sessionID)
 		l.scheduleSweepLocked(svc)
 		l.mu.Unlock()
+		notifyExpired()
 		svc.DisconnectExternalAgent(session.agent.ID)
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -147,17 +156,20 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 	if !exists {
 		if method != "initialize" && method != "server/discover" {
 			l.mu.Unlock()
+			notifyExpired()
 			http.Error(w, "connect using MCP initialize or server/discover first", http.StatusBadRequest)
 			return
 		}
 		if len(l.sessions) >= maxLocalSessions {
 			l.mu.Unlock()
+			notifyExpired()
 			http.Error(w, "too many MCP connections", http.StatusServiceUnavailable)
 			return
 		}
 		var nonce [32]byte
 		if _, err = rand.Read(nonce[:]); err != nil {
 			l.mu.Unlock()
+			notifyExpired()
 			http.Error(w, "connection unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -175,6 +187,7 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 		session.agent = Agent{ID: "local-" + hexDigest(nonce[:])[:24], Role: "narrator", Name: name, Version: cleanClientText(client.Version, 64), Source: cleanClientText(source, 256), Peer: peer, IdentityKind: "client_reported"}
 	} else if (client.Name != "" && cleanClientText(client.Name, 128) != session.agent.Name) || (client.Version != "" && cleanClientText(client.Version, 64) != session.agent.Version) || (source != "" && cleanClientText(source, 256) != session.agent.Source) {
 		l.mu.Unlock()
+		notifyExpired()
 		http.Error(w, "MCP connection identity changed; reconnect", http.StatusBadRequest)
 		return
 	}
@@ -182,6 +195,7 @@ func (l *localConnections) serve(base http.Handler, svc *service.Service, w http
 	l.sessions[sessionID] = session
 	l.scheduleSweepLocked(svc)
 	l.mu.Unlock()
+	notifyExpired()
 	// Both modern and legacy SDKs propagate this header automatically. Never
 	// log the header value or interpret a client-selected name as authentication.
 	w.Header().Set("Mcp-Session-Id", sessionID)

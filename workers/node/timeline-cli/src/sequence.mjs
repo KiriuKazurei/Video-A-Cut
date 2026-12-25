@@ -405,7 +405,7 @@ export async function renderSequence(input,{run=runTool,probe=probeMedia,prepare
   // A hidden code clip still supplies the mixer's audio bindings.
   if(!usage){resources.push(r);continue;}
   const {range,step,visibleClipCount}=usage,doc=r.draw_document;
-  const directory=join(output,'draw-sources',createHash('sha256').update(r.id+':'+r.sha256).digest('hex'));
+  const directory=join(output,'draw-sources',createHash('sha256').update(r.id+':'+r.sha256).digest('hex').slice(0,32));
   const options={frame_step:step,resource_id:r.id,document:doc,assets:r.assets,output_dir:directory,
    from_frame:range.from,to_frame:range.to,scale:preview?Math.min(1,sequence.width/doc.canvas.width):1,
    concurrency:input.draw_concurrency,signal};

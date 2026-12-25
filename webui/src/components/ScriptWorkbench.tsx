@@ -26,8 +26,8 @@ export function ScriptWorkbench({ assetId, navigate, selectedScriptId, active = 
   const sequenceEditor=useSequenceEditorState();
   const projectId=projectWorkspace.session?.document?.project.id ?? '';
   const directory=useQuery({queryKey:['reference-directory',projectWorkspace.session?.id,sequenceEditor.sequenceId],queryFn:({signal})=>timelineApi.references(projectId,sequenceEditor.sequenceId,signal),enabled:!!projectId,retry:false});
-  const list = useQuery({ queryKey: ['scripts', assetId], queryFn: () => api.listScripts(assetId), retry: false });
-  const visible = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet, retry: false });
+  const list = useQuery({ queryKey: ['scripts', assetId], queryFn: () => api.listScripts(assetId), enabled: Boolean(projectId), retry: false });
+  const visible = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet, enabled: Boolean(projectId), retry: false });
   const media = useQuery({ queryKey: ['script-media', visible.data?.sha256], queryFn: api.scriptMedia, enabled: Boolean(visible.data?.confirmed), retry: false });
   const fonts = useQuery({ queryKey: ['script-fonts'], queryFn: api.scriptFonts, retry: false, staleTime: 60_000 });
   const profiles = useQuery({ queryKey: ['processing-profiles'], queryFn: api.listProfiles });

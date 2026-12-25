@@ -192,4 +192,12 @@ func TestProjectHTTPRangeAndIsolation(t *testing.T) {
 	if rec = call("POST", "/api/visible-set/confirm", `{}`, second.ID); rec.Code != 410 {
 		t.Fatal("visible set confirmation flow remains", rec.Code)
 	}
+	if rec = call("POST", "/api/workspace/close", `{"decision":"discard","stop_tasks":true}`, second.ID); rec.Code != 200 {
+		t.Fatalf("close project: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, gated := range []string{"/api/ingest-runs/r1", "/api/previews/p1", "/api/delivery-variants/v1", "/api/script-workbench/media", "/api/tts/preview-jobs"} {
+		if rec = call("GET", gated, "", ""); rec.Code != 404 {
+			t.Fatalf("no-project gate missed %s: got %d %s", gated, rec.Code, rec.Body.String())
+		}
+	}
 }

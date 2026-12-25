@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api} from '../api';
+import {useOptionalProjectWorkspace} from '../projectWorkspace';
 import type {ProcessingProfile} from '../preparation';
 import {ProviderEditor} from './ProviderEditor';
 import {TtsTemplateBindingEditor} from './TtsTemplateBindingEditor';
@@ -54,8 +55,10 @@ export function PreparationPanel({
     enabled:autoCheck,
     refetchInterval:autoCheck?15000:false
   });
-  const visibleSet=useQuery({queryKey:['visible-set'],queryFn:api.visibleSet});
-  const visibleBlocked=visibleSet.isSuccess&&!visibleSet.data.confirmed;
+  const projectWorkspace=useOptionalProjectWorkspace();
+  const hasProject=projectWorkspace?Boolean(projectWorkspace.session?.document):true;
+  const visibleSet=useQuery({queryKey:['visible-set'],queryFn:api.visibleSet,enabled:hasProject});
+  const visibleBlocked=hasProject&&visibleSet.isSuccess&&!visibleSet.data.confirmed;
   // 进入运行准备分区或资产变化时主动刷新预检（治理状态可能已变）
   const prepFocus=activeSection==='preparation'||activeSection==='all';
   useEffect(()=>{if(prepFocus&&autoCheck)void report.refetch()},[prepFocus,autoCheck,assetId,draft.profile_id,draft.revision]);

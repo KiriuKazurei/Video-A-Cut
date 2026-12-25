@@ -116,6 +116,27 @@ test('external Agent state never treats backend readiness or stale data as a liv
   assert.equal(presence.externalAgentSummary({ agents: [{ state: 'stale' }] }, false).label, 'Agent 连接待确认');
   assert.equal(presence.externalAgentSummary({ agents: [{ state: 'disconnected' }] }, false).label, 'Agent 已断开');
   assert.equal(presence.externalAgentSummary({ agents: [{ state: 'busy' }] }, true).label, 'Agent 状态读取失败');
+  const workersOnly = {
+    agents: [
+      { agent_id: 'w1', name: 'recognizer', transport: 'worker_mcp', kind: 'internal_worker', state: 'connected' },
+      { agent_id: 'w2', name: 'narrator', transport: 'worker_mcp', kind: 'internal_worker', state: 'connected' },
+      { agent_id: 'w3', name: 'exporter', transport: 'worker_mcp', state: 'connected' }
+    ]
+  };
+  assert.equal(presence.externalAgentSummary(workersOnly, false).label, '尚无 Agent 活动');
+  assert.equal(presence.internalWorkerSummary(workersOnly, false).label, '3 个内部 Worker 最近有活动');
+  const mixed = {
+    agents: [
+      { agent_id: 'ext1', name: 'Codex', transport: 'desktop_mcp', kind: 'external_agent', state: 'connected' },
+      { agent_id: 'w1', name: 'recognizer', transport: 'worker_mcp', kind: 'internal_worker', state: 'busy' },
+      { agent_id: 'w2', name: 'exporter', transport: 'worker_mcp', kind: 'internal_worker', state: 'busy' }
+    ]
+  };
+  assert.equal(presence.externalAgentSummary(mixed, false).label, '1 个 Agent 最近有活动');
+  assert.equal(presence.internalWorkerSummary(mixed, false).label, '2 个内部 Worker 处理中');
+  const partitioned = presence.partitionObservedAgents(mixed.agents);
+  assert.deepEqual(partitioned.external.map(a => a.agent_id), ['ext1']);
+  assert.deepEqual(partitioned.workers.map(a => a.agent_id), ['w1', 'w2']);
 });
 
 test('MCP install command follows the ready endpoint and rejects unavailable or unsafe URLs', () => {

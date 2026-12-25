@@ -400,3 +400,25 @@ class SkillSamplingTests(unittest.TestCase):
             video_artifacts = [a for a in manifest['artifacts'] if a['path'] == 'script-sources/0.mp4']
             self.assertEqual(len(video_artifacts), 1)
             self.assertEqual(len(list((out/'script-sources').iterdir())), 1)
+
+    def test_transcribe_cleans_partial_wav_on_ffmpeg_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'clip.mp4'
+            src.write_bytes(b'not-a-real-mp4')
+            out = root / 'transcript.json'
+            audio_path = out.with_suffix('.wav')
+            def failing_run(args, *a, **kw):
+                audio_path.write_bytes(b'partial-wav')
+                raise ToolFailure('ffmpeg_failed')
+            req = {
+                'path': str(src),
+                'output': str(out),
+                'start': 0.0,
+                'end': 2.0,
+                'provider': {'adapter': 'faster_whisper', 'model_dir': str(root), 'device': 'cpu', 'compute_type': 'int8'},
+            }
+            with mock.patch('vac_worker.skill_runtime.run', side_effect=failing_run):
+                with self.assertRaises(ToolFailure):
+                    transcribe(req)
+            self.assertFalse(audio_path.exists(), 'partial wav must be removed when ffmpeg fails')

@@ -249,18 +249,25 @@ func (s *Service) ImportScriptFile(ctx context.Context, projectID string, req Sc
 		}
 	}
 	w.mu.Lock()
-	w.document.Resources = append(w.document.Resources, newResources...)
-	w.document.Resources = append(w.document.Resources, r)
-	w.document.Scripts = append(w.document.Scripts, doc)
-	copy := cloneProject(w.document)
+	draft := cloneProject(w.document)
 	w.mu.Unlock()
-	s.rememberResourceEdit(nil, r)
-	if err = s.hydrateScript(ctx, copy, doc); err != nil {
+	draft.Resources = append(draft.Resources, newResources...)
+	draft.Resources = append(draft.Resources, r)
+	draft.Scripts = append(draft.Scripts, doc)
+	if err = s.hydrateScript(ctx, draft, doc); err != nil {
 		return project.Session{}, err
 	}
+	w.mu.Lock()
+	prevDoc := w.document
+	w.document = draft
+	w.mu.Unlock()
 	if err = s.refreshProjectMedia(ctx); err != nil {
+		w.mu.Lock()
+		w.document = prevDoc
+		w.mu.Unlock()
 		return project.Session{}, err
 	}
+	s.rememberResourceEdit(nil, r)
 	s.publishProjectEdit("resource.changed", map[string]any{"project_id": projectID, "resource_id": r.ID})
 	return s.ProjectWorkspace(ctx)
 }
@@ -351,15 +358,17 @@ func (s *Service) exportScriptDocument(ctx context.Context, id string) (project.
 	// Preserve those bindings as well as pending import descriptors.
 	if ws := s.workspace; ws != nil {
 		ws.mu.Lock()
-		for _, old := range ws.document.Scripts {
-			if old.ID == id {
-				for _, binding := range old.Bindings {
-					usedInBody := strings.Contains(doc.Body, "{@"+binding.Name+"}")
-					if (binding.Unresolved || usedInBody) && !seen[binding.ID] && !seen[binding.ResourceID] {
-						doc.Bindings = append(doc.Bindings, binding)
-						seen[binding.ID] = true
-						if binding.ResourceID != "" {
-							seen[binding.ResourceID] = true
+		if ws.document != nil {
+			for _, old := range ws.document.Scripts {
+				if old.ID == id {
+					for _, binding := range old.Bindings {
+						usedInBody := strings.Contains(doc.Body, "{@"+binding.Name+"}")
+						if (binding.Unresolved || usedInBody) && !seen[binding.ID] && !seen[binding.ResourceID] {
+							doc.Bindings = append(doc.Bindings, binding)
+							seen[binding.ID] = true
+							if binding.ResourceID != "" {
+								seen[binding.ResourceID] = true
+							}
 						}
 					}
 				}
@@ -526,21 +535,34 @@ func (s *Service) BindProjectScript(ctx context.Context, projectID, id string, r
 		}
 	}
 	w.mu.Lock()
+	prevResources := append([]project.Resource(nil), w.document.Resources...)
 	w.document.Resources = append(w.document.Resources, added...)
 	w.mu.Unlock()
+	rollbackResources := func() {
+		if len(added) == 0 {
+			return
+		}
+		w.mu.Lock()
+		w.document.Resources = prevResources
+		w.mu.Unlock()
+	}
 	if err = s.refreshProjectMedia(ctx); err != nil {
+		rollbackResources()
 		return project.Session{}, err
 	}
 	workbench, err := s.GetScriptWorkbench(ctx, id)
 	if err != nil {
+		rollbackResources()
 		return project.Session{}, err
 	}
 	visible, err := s.VisibleSet(ctx)
 	if err != nil {
+		rollbackResources()
 		return project.Session{}, err
 	}
 	_, err = s.SaveScriptWorkbench(context.WithValue(ctx, projectMutationContextKey{}, w), "human:window", id, SaveScriptRequest{ExpectedVersion: workbench.Version, VisibleSetSHA: visible.SHA256, Title: doc.Title, Body: doc.Body, References: doc.References, Segments: segments, TTSEnabled: doc.TTSEnabled, SubtitlesEnabled: doc.SubtitlesEnabled, AllowWebResearch: doc.AllowWebResearch})
 	if err != nil {
+		rollbackResources()
 		return project.Session{}, err
 	}
 	doc.Segments, _ = json.Marshal(segments)

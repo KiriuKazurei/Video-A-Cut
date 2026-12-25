@@ -30,6 +30,19 @@ export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputByte
     const abort = () => stop(signal.reason);
     const timeout = timeoutMs > 0 ? setTimeout(() => stop(Object.assign(new Error(`${command} timed out`), { code: 'media_tool_timeout' })), timeoutMs) : undefined;
     timeout?.unref();
+    let settled = false;
+    const cleanup = () => {
+      closed = true;
+      child.stdin?.destroy();
+      clearTimeout(timeout); clearTimeout(escalation);
+      signal?.removeEventListener('abort', abort);
+    };
+    const finishError = error => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fail(error);
+    };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     child.stdout.on('data', part => {
@@ -39,13 +52,16 @@ export function spawnMediaTool(command, args, { signal, timeoutMs, maxOutputByte
       } else if (!failed) stdout.push(part);
     });
     child.stderr.on('data', part => { stderr = (stderr + part.toString()).slice(-50_000); });
-    child.on('error', error => { if (!failed) { failed = true; failure = error; } });
+    child.on('error', error => {
+      if (!failed) { failed = true; failure = error; }
+      // When spawn itself fails (e.g. ENOENT/EACCES), Node may never emit 'close'.
+      if (child.pid === undefined) finishError(failure);
+    });
     // Settle after close so callers can safely clean the process's working directory.
     child.on('close', code => {
-      closed = true;
-      child.stdin?.destroy();
-      clearTimeout(timeout); clearTimeout(escalation);
-      signal?.removeEventListener('abort', abort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (failed) fail(failure);
       else if (code !== 0) fail(new Error(`${command} exited ${code}: ${stderr.trim()}`));
       else {

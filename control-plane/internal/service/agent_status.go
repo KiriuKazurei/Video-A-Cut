@@ -17,6 +17,7 @@ type ExternalAgentPresence struct {
 	Name        string    `json:"name"`
 	Version     string    `json:"version"`
 	Transport   string    `json:"transport"`
+	Kind        string    `json:"kind"`
 	State       string    `json:"state"`
 	ConnectedAt time.Time `json:"connected_at"`
 	LastSeenAt  time.Time `json:"last_seen_at"`
@@ -33,6 +34,13 @@ type ExternalAgentStatusReport struct {
 type externalAgentEntry struct {
 	ExternalAgentPresence
 	serial uint64
+}
+
+func agentClientKind(transport string) string {
+	if transport == "worker_mcp" {
+		return "internal_worker"
+	}
+	return "external_agent"
 }
 
 func agentStatusText(value string) string {
@@ -72,7 +80,7 @@ func (s *Service) ObserveExternalAgent(identity ExternalAgentIdentity, method, t
 			}
 			delete(s.agentStatus, oldest)
 		}
-		entry = &externalAgentEntry{ExternalAgentPresence: ExternalAgentPresence{ID: agentStatusText(identity.ID), Name: agentStatusText(identity.Name), Version: agentStatusText(identity.Version), Transport: identity.Transport, ConnectedAt: now}}
+		entry = &externalAgentEntry{ExternalAgentPresence: ExternalAgentPresence{ID: agentStatusText(identity.ID), Name: agentStatusText(identity.Name), Version: agentStatusText(identity.Version), Transport: identity.Transport, Kind: agentClientKind(identity.Transport), ConnectedAt: now}}
 		s.agentStatus[identity.ID] = entry
 	}
 	entry.serial++
@@ -145,6 +153,7 @@ func (s *Service) ExternalAgentStatus() ExternalAgentStatusReport {
 	s.agentStatusMu.Lock()
 	for _, entry := range s.agentStatus {
 		agent := entry.ExternalAgentPresence
+		agent.Kind = agentClientKind(agent.Transport)
 		if agent.State != "disconnected" && agent.State != "expired" {
 			switch {
 			case agent.ActiveCalls > 0:

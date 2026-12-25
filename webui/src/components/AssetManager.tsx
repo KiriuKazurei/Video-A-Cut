@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fetchTasksByIds } from '../api';
+import { useOptionalProjectWorkspace } from '../projectWorkspace';
 import { protectedQueryRetry } from '../skillView';
 import type {
   Asset,
@@ -96,8 +97,10 @@ export default function AssetManager({ onSelect, activeId }: AssetManagerProps) 
   const [showImport, setShowImport] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
 
+  const projectWorkspace = useOptionalProjectWorkspace();
+  const hasProject = projectWorkspace ? Boolean(projectWorkspace.session?.document) : true;
   const assetsQuery = useQuery({ queryKey: ['assets'], queryFn: api.listAssets });
-  const visibleSet = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet });
+  const visibleSet = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet, enabled: hasProject });
   const auditQuery = useQuery({ queryKey: ['audit', 'recent', 100], queryFn: () => api.listAudit(100), retry: protectedQueryRetry });
 
   /* --- 治理 PATCH：只发允许字段，成功后以服务端返回的 Asset 更新缓存 --- */
@@ -123,6 +126,7 @@ export default function AssetManager({ onSelect, activeId }: AssetManagerProps) 
       if (taskIds.length === 0) return { tasks: [], failed: [] };
       return fetchTasksByIds(taskIds);
     },
+    enabled: hasProject && taskIds.length > 0,
     staleTime: 15_000
   });
   const actionCounts: AuditActionCount[] = useMemo(() => countActions(auditLogs), [auditLogs]);

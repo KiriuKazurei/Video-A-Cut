@@ -16,6 +16,7 @@ import (
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/model"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/project"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/service"
+	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/skill"
 	"github.com/KiriuKazurei/Video-A-Cut/control-plane/internal/store"
 )
 
@@ -738,5 +739,62 @@ func TestProjectScriptFileImportAndFreshCache(t *testing.T) {
 	w, err = svc.GetScriptWorkbench(ctx, r.ScriptID)
 	if err != nil || w.Segments[0].MediaID != media.ID {
 		t.Fatal("relink changed the script's stable binding ID", err)
+	}
+}
+
+func TestCloseProjectWithActiveSkillRunHoldingTrackLockDoesNotDeadlock(t *testing.T) {
+	svc, root := avpWorkspaceFixture(t)
+	ctx := t.Context()
+	if err := svc.ConfigureSkillHarness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.ProjectFileCommand(ctx, "new", service.ProjectCommand{Path: filepath.Join(root, "locked-close.avp"), Name: "LockedClose"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID := view.Document.Project.ID
+	seq := view.Document.Sequences[0]
+	trackID := seq.Tracks[0].ID
+	if _, err = svc.CreateProjectScript(ctx, projectID); err != nil {
+		t.Fatal(err)
+	}
+	visible, err := svc.ProjectVisibleSet(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := svc.CreateSkillRun(ctx, "human:window", skill.RunRequest{
+		ProjectID:      projectID,
+		SequenceID:     seq.ID,
+		SkillID:        "vac-draw-pipeline",
+		Strategy:       "draw",
+		Mode:           "external_mcp",
+		VisibleSHA:     visible.SHA,
+		Goal:           "test lock release on project close",
+		IdempotencyKey: "close-lock-run",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	if _, err = svc.TimelineCommand(ctx, "agent:"+run.ID, projectID, seq.ID, project.Command{
+		Session:          view.ID,
+		ExpectedRevision: seq.Revision,
+		IdempotencyKey:   "lock-track-for-close-test",
+		Label:            "Agent 预留轨道",
+		Operations:       []project.Operation{{Type: "track.update", TrackID: trackID, Locked: &locked}},
+	}); err != nil {
+		t.Fatalf("lock track: %v", err)
+	}
+	started := time.Now()
+	closed, err := svc.ProjectFileCommand(ctx, "close", service.ProjectCommand{Decision: "discard", StopTasks: true})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("close project with locked agent track failed after %v: %v", elapsed, err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("close project took %v (suspected w.op re-entrant lock timeout)", elapsed)
+	}
+	if closed.Document != nil {
+		t.Fatal("project remained open after close")
 	}
 }

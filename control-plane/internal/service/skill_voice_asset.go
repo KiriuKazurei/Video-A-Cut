@@ -39,13 +39,19 @@ func narrationAssetName(name string) (string, error) {
 // symlink escapes. Callers never supply the directory.
 func (s *Service) projectGeneratedFile(name string) (string, error) {
 	w := s.workspace
-	if w == nil || !filepath.IsAbs(w.path) {
+	if w == nil {
+		return "", model.ErrInvalidState
+	}
+	w.mu.Lock()
+	projectPath := w.path
+	w.mu.Unlock()
+	if !filepath.IsAbs(projectPath) {
 		return "", model.ErrInvalidState
 	}
 	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return "", model.ErrArgument
 	}
-	projectDir := filepath.Dir(w.path)
+	projectDir := filepath.Dir(projectPath)
 	dir := filepath.Join(projectDir, "vac-generated")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err

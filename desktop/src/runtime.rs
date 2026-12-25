@@ -374,6 +374,7 @@ impl Pipeline {
         let database = p.data.join("control.db");
         let preflight = p.output(
             Command::new(&config.python)
+                .env("PYTHONUTF8", "1")
                 .arg(config.resource_root.join("scripts/runtime_state.py"))
                 .args([
                     "--data-directory",
@@ -570,6 +571,7 @@ impl Pipeline {
                 .args(&args)
                 .current_dir(&cwd)
                 .env("PATH", &p.path)
+                .env("PYTHONUTF8", "1")
                 .env(&token_name, &token)
                 .env("VAC_SESSION_STOP", p.directory.join("session.stop"))
                 .stdin(Stdio::null())
@@ -729,7 +731,7 @@ impl Pipeline {
         thread::scope(|scope| {
             let py = scope.spawn(|| {
                 let mut cmd = Command::new(&cfg.python);
-                cmd.args([
+                cmd.env("PYTHONUTF8", "1").args([
                     "-c",
                     "import sys,sqlite3; assert sys.version_info >= (3,11)",
                 ]);
@@ -871,19 +873,17 @@ impl Pipeline {
             }
             thread::sleep(Duration::from_millis(100));
         }
+        let mut stop_error: Option<String> = None;
         for worker in &mut self.workers {
-            if worker
-                .child
-                .try_wait()
-                .map_err(|e| e.to_string())?
-                .is_none()
-            {
-                worker.child.kill().map_err(|e| e.to_string())?;
+            if let Err(err) = kill_if_alive(&mut worker.child) {
+                if stop_error.is_none() {
+                    stop_error = Some(err);
+                }
             }
             let _ = worker.child.wait();
         }
         if let Some(control) = &mut self.control {
-            if let Some(stdin) = &mut control.stdin {
+            if let Some(mut stdin) = control.stdin.take() {
                 let _ = stdin.write_all(b"{\"command\":\"shutdown\"}\n");
             }
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -892,12 +892,30 @@ impl Pipeline {
             {
                 thread::sleep(Duration::from_millis(50));
             }
-            if control.try_wait().map_err(|e| e.to_string())?.is_none() {
-                control.kill().map_err(|e| e.to_string())?;
+            if let Err(err) = kill_if_alive(control) {
+                if stop_error.is_none() {
+                    stop_error = Some(err);
+                }
             }
             let _ = control.wait();
         }
+        if let Some(err) = stop_error {
+            return Err(err);
+        }
         self.journal("stopped")
+    }
+}
+
+fn kill_if_alive(child: &mut Child) -> Result<(), String> {
+    if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+        return Ok(());
+    }
+    match child.kill() {
+        Ok(()) => Ok(()),
+        Err(err) => match child.try_wait() {
+            Ok(Some(_)) => Ok(()),
+            _ => Err(err.to_string()),
+        },
     }
 }
 use uuid::Uuid;
@@ -1084,5 +1102,18 @@ mod endpoint_tests {
         )
         .unwrap_err();
         assert_eq!(err, "环境或数据库检查失败，请查看 preflight.err");
+    }
+    #[test]
+    fn kill_if_alive_succeeds_for_already_exited_child() {
+        let mut child = if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", "exit", "0"])
+                .spawn()
+                .unwrap()
+        } else {
+            Command::new("true").spawn().unwrap()
+        };
+        let _ = child.wait().unwrap();
+        assert!(kill_if_alive(&mut child).is_ok());
     }
 }

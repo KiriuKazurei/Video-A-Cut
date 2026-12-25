@@ -37,6 +37,83 @@ func TestProjectSnapshotColumnCompatibilityGuards(t *testing.T) {
 	}
 }
 
+func TestProjectSnapshotAllowsNullableTrailingColumnWithoutDefault(t *testing.T) {
+	st := mustOpen(t)
+	ctx := t.Context()
+	if _, err := st.DB().ExecContext(ctx, "ALTER TABLE vac_projects ADD COLUMN note TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	snap := store.ProjectSnapshot{
+		"vac_projects": {
+			Columns: []string{"id", "version", "body"},
+			Rows:    [][]any{{"prj-1", int64(1), `{"id":"prj-1"}`}},
+		},
+	}
+	if err := st.ValidateProjectSnapshot(ctx, snap); err != nil {
+		t.Fatalf("nullable trailing column rejected by ValidateProjectSnapshot: %v", err)
+	}
+	if err := st.RestoreProject(ctx, snap); err != nil {
+		t.Fatalf("nullable trailing column rejected by RestoreProject: %v", err)
+	}
+}
+
+func TestProjectSnapshotRestoresPreviewAndDeliveryVariantRequestsWithoutTriggerCollision(t *testing.T) {
+	st := mustOpen(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	if err := st.CreateAsset(ctx, model.Asset{AssetID: "asset-1", Status: model.AssetStatusIngested, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertRevision(ctx, model.Revision{RevisionID: "rev-1", AssetID: "asset-1", SchemaVersion: 1, PackageRef: "pkg-1", EDLSHA256: "edl-sha", EvidenceManifestSHA256: "ev-sha", CreatedAt: now, CreatedBy: "human:test", Reason: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertWorkflow(ctx, model.WorkflowRun{RunID: "run-1", AssetID: "asset-1", BaseRevisionID: "rev-1", CurrentRevisionID: "rev-1", Status: model.WorkflowReadyAcceptance, Stage: "export", Version: 1, ContentMode: "builtin", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTask(ctx, model.Task{TaskID: "tk-prev", Type: model.TaskTypePreview, AssetID: "asset-1", AgentRole: "exporter", Status: model.TaskStatusSucceeded, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTask(ctx, model.Task{TaskID: "tk-dv", Type: model.TaskTypeDeliveryVariant, AssetID: "asset-1", AgentRole: "exporter", Status: model.TaskStatusSucceeded, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertPreviewJob(ctx, model.PreviewJob{
+		PreviewID: "prev-1", TaskID: "tk-prev", AssetID: "asset-1", RunID: "run-1", RevisionID: "rev-1", RequestID: "req-prev-1",
+		ExpectedVersion: 1, InputJSON: `{}`, InputSHA256: "sha-in-1", PresetSHA256: "sha-preset-1", CreatedBy: "human:test", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertDeliveryVariantJob(ctx, model.DeliveryVariantJob{
+		VariantID: "dv-1", TaskID: "tk-dv", AssetID: "asset-1", RunID: "run-1", RevisionID: "rev-1", RequestID: "req-dv-1",
+		ExpectedVersion: 1, InputJSON: `{}`, InputSHA256: "sha-in-2", SpecSHA256: "sha-spec-1", CreatedBy: "human:test", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := st.ProjectSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ProjectSnapshot: %v", err)
+	}
+	if err := st.ValidateProjectSnapshot(ctx, snap); err != nil {
+		t.Fatalf("ValidateProjectSnapshot with preview/variant requests failed: %v", err)
+	}
+	if err := st.RestoreProject(ctx, snap); err != nil {
+		t.Fatalf("RestoreProject with preview/variant requests failed: %v", err)
+	}
+	// Verify triggers were recreated and continue binding new inserts.
+	if err := st.CreateTask(ctx, model.Task{TaskID: "tk-prev-2", Type: model.TaskTypePreview, AssetID: "asset-1", AgentRole: "exporter", Status: model.TaskStatusSucceeded, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertPreviewJob(ctx, model.PreviewJob{
+		PreviewID: "prev-2", TaskID: "tk-prev-2", AssetID: "asset-1", RunID: "run-1", RevisionID: "rev-1", RequestID: "req-prev-2",
+		ExpectedVersion: 1, InputJSON: `{}`, InputSHA256: "sha-in-3", PresetSHA256: "sha-preset-1", CreatedBy: "human:test", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("recreated trigger failed on insert: %v", err)
+	}
+	var count int
+	if err := st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM preview_requests WHERE request_id = 'req-prev-2'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("bind_preview_request trigger did not fire after restore: count=%d err=%v", count, err)
+	}
+}
+
 // mustOpen opens a store on a fresh temp DB and fails the test on any error.
 // t.TempDir() returns backslash-separated absolute paths on Windows; modernc
 // SQLite handles those directly, so no path rewriting happens here.

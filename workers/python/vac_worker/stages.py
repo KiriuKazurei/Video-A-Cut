@@ -70,8 +70,8 @@ class Tools:
         elif Path(args[0]).stem.lower() == 'ffmpeg':
             args = [part for value in args for part in (['-protocol_whitelist', 'file,pipe', value] if value == '-i' else [value])]
         try:
-            done = subprocess.run(args, capture_output=True, text=True, timeout=self.timeout,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=self.timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except FileNotFoundError as err:
             raise StageFailure(f"tool not found: {args[0]}") from err
         except subprocess.TimeoutExpired as err:

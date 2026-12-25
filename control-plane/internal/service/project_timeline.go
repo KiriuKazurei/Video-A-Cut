@@ -337,10 +337,12 @@ func (s *Service) TimelineCommand(ctx context.Context, actor, projectID, sequenc
 			}
 		}
 	}
-	if err := w.lockMutation(ctx); err != nil {
-		return TimelineView{}, err
+	if ctx.Value(projectMutationContextKey{}) != w {
+		if err := w.lockMutation(ctx); err != nil {
+			return TimelineView{}, err
+		}
+		defer w.op.Unlock()
 	}
-	defer w.op.Unlock()
 	w.mu.Lock()
 	if w.document == nil || w.document.Project.ID != projectID || req.Session != w.session {
 		w.mu.Unlock()
@@ -583,6 +585,14 @@ type FrameModificationResult struct {
 func (s *Service) releaseTaskTrackLocks(ctx context.Context, projectID, sequenceID, runID string) error {
 	if !s.WorkspaceEnabled() || sequenceID == "" || runID == "" {
 		return nil
+	}
+	if w := s.workspace; w != nil && ctx.Value(projectMutationContextKey{}) != w {
+		w.mu.Lock()
+		closing := w.closing
+		w.mu.Unlock()
+		if closing {
+			return nil
+		}
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

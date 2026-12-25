@@ -580,7 +580,7 @@ func (s *Service) ProjectFileCommand(ctx context.Context, action string, req Pro
 	w.mu.Unlock()
 	s.CloseDrawPreviews()
 	defer func() { w.mu.Lock(); w.closing = false; w.mu.Unlock() }()
-	if err = s.stopProjectTasks(ctx); err != nil {
+	if err = s.stopProjectTasks(context.WithValue(ctx, projectMutationContextKey{}, w)); err != nil {
 		return view, err
 	}
 	w.gate.Lock()

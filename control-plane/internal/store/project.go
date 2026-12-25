@@ -138,7 +138,7 @@ func (tx *Store) validateProjectColumns(ctx context.Context, table string, saved
 	if len(saved) == 0 {
 		return fmt.Errorf("missing snapshot columns for %s", table)
 	}
-	rows, err := tx.q.QueryContext(ctx, `SELECT name, dflt_value IS NOT NULL AND pk = 0 FROM pragma_table_info(?) ORDER BY cid`, table)
+	rows, err := tx.q.QueryContext(ctx, `SELECT name, (dflt_value IS NOT NULL OR "notnull" = 0) AND pk = 0 FROM pragma_table_info(?) ORDER BY cid`, table)
 	if err != nil {
 		return err
 	}
@@ -194,8 +194,17 @@ func (tx *Store) restoreProject(ctx context.Context, snapshot ProjectSnapshot) e
 	}
 	// Checkpoint immutability applies within an open project. Replacing the
 	// entire projection is the sole exception, isolated in this transaction.
-	if _, err := tx.q.ExecContext(ctx, "DROP TRIGGER vac_edit_checkpoints_no_delete"); err != nil {
-		return err
+	// Request-binding triggers auto-populate preview_requests and
+	// delivery_variant_requests on insert; drop and recreate them so replaying
+	// those tables from the snapshot does not hit UNIQUE constraint collisions.
+	for _, stmt := range []string{
+		"DROP TRIGGER vac_edit_checkpoints_no_delete",
+		"DROP TRIGGER IF EXISTS bind_preview_request",
+		"DROP TRIGGER IF EXISTS bind_delivery_variant_request",
+	} {
+		if _, err := tx.q.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
 	}
 	for i := len(projectTables) - 1; i >= 0; i-- {
 		if _, err := tx.q.ExecContext(ctx, `DELETE FROM "`+projectTables[i]+`"`+projectTableFilter(projectTables[i])); err != nil {
@@ -234,8 +243,14 @@ func (tx *Store) restoreProject(ctx context.Context, snapshot ProjectSnapshot) e
 			}
 		}
 	}
-	if _, err := tx.q.ExecContext(ctx, `CREATE TRIGGER vac_edit_checkpoints_no_delete BEFORE DELETE ON vac_edit_checkpoints BEGIN SELECT RAISE(ABORT, 'Edit checkpoints are immutable'); END`); err != nil {
-		return err
+	for _, stmt := range []string{
+		`CREATE TRIGGER vac_edit_checkpoints_no_delete BEFORE DELETE ON vac_edit_checkpoints BEGIN SELECT RAISE(ABORT, 'Edit checkpoints are immutable'); END`,
+		`CREATE TRIGGER bind_preview_request AFTER INSERT ON preview_jobs BEGIN INSERT INTO preview_requests VALUES (NEW.run_id, NEW.request_id, NEW.preview_id, NEW.revision_id, NEW.expected_version, NEW.preset_sha256); END`,
+		`CREATE TRIGGER bind_delivery_variant_request AFTER INSERT ON delivery_variants BEGIN INSERT INTO delivery_variant_requests VALUES (NEW.run_id, NEW.request_id, NEW.variant_id, NEW.revision_id, NEW.expected_version, NEW.spec_sha256); END`,
+	} {
+		if _, err := tx.q.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
 	}
 	return nil
 }

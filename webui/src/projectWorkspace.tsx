@@ -110,7 +110,7 @@ export function ProjectWorkspaceProvider({ children }: { children: ReactNode }) 
       editors.current.clear(); setLocalDirty(false); setSelectedId(String(next.document?.workspace?.selected_resource ?? ''));
     }
     activeSession.current = next.id; setProjectSession(next.id); client.setQueryData(['project-workspace'], next);
-    if (!switched) void Promise.all(['assets', 'visible-set', 'vu-project', 'vu-visible', 'scripts', 'script-media'].map(key => client.invalidateQueries({ queryKey: [key] })));
+    if (!switched && next.document) void Promise.all(['assets', 'visible-set', 'vu-project', 'vu-visible', 'scripts', 'script-media'].map(key => client.invalidateQueries({ queryKey: [key] })));
   };
   const run = async (action: () => Promise<void>) => {
     if (operation.current) return;
@@ -304,4 +304,8 @@ export function ProjectWorkspaceProvider({ children }: { children: ReactNode }) 
 
 export function useProjectWorkspace(): ProjectWorkspaceValue {
   const value = useContext(ProjectContext); if (!value) throw new Error('工程工作区尚未初始化'); return value;
+}
+
+export function useOptionalProjectWorkspace(): ProjectWorkspaceValue | null {
+  return useContext(ProjectContext);
 }

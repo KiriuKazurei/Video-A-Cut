@@ -213,7 +213,8 @@ def synthesize(text, out: Path, settings, tools, *, legacy=False):
 def capabilities(ffmpeg="ffmpeg", powershell="powershell"):
     voices, pitch, media = [], False, False
     try:
-        result = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=5,
+        result = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=5,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         media = result.returncode == 0
         pitch = media and "rubberband" in result.stdout

@@ -191,12 +191,13 @@ export default function App() {
   // 新手引导：首次启动自动弹出一次（自动化浏览器/?tour=0 不弹），页头「新手引导」可随时重开
   const [tourOpen, setTourOpen] = useState(false);
   const closeTour = () => { markTourSeen(window.localStorage); setTourOpen(false); };
+  const hasProject = Boolean(projectWorkspace.session?.document);
   useKeyboardShortcuts({
     route,
     navigate,
     onOpenHelp: () => setIsShortcutsHelpOpen((prev) => !prev),
     isHelpOpen: isShortcutsHelpOpen,
-    canNavigateWorkspace: (id) => Boolean(projectWorkspace.session?.document) || id === 'templates' || id === 'settings'
+    canNavigateWorkspace: (id) => hasProject || id === 'templates' || id === 'settings'
   });
   
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -257,7 +258,7 @@ export default function App() {
   const workflowData = useWorkflowData(assetId, selection);
   const rawAsset = Boolean(selected && (selected.input_kind === 'raw_recording' || selected.ingest_run_id));
   const ingestRuns = useQuery({ queryKey: ['ingest', 'runs', assetId], queryFn: () => ingestApi.runs(assetId), enabled: rawAsset });
-  const visibleSet = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet });
+  const visibleSet = useQuery({ queryKey: ['visible-set'], queryFn: api.visibleSet, enabled: hasProject });
   const pipeline = useMemo(() => derivePipeline({
     asset: selected,
     assetCount: assets.data?.length ?? 0,
@@ -266,8 +267,8 @@ export default function App() {
     // 未加载 = undefined；加载成功但没有流程 = null；查询失败走 workflowError（下一步可点「重新加载」）
     workflow: !selected ? null : workflowData.runs.isSuccess ? (workflowData.current ?? null) : workflowData.runs.isError ? null : undefined,
     workflowError: selected && workflowData.runs.isError ? (workflowData.runs.error?.message || '网络或服务异常') : undefined,
-    visibleConfirmed: visibleSet.isSuccess ? visibleSet.data.confirmed : undefined
-  }), [selected, assets.data?.length, route, rawAsset, ingestRuns.data, workflowData.runs.isSuccess, workflowData.runs.isError, workflowData.runs.error, workflowData.current, visibleSet.isSuccess, visibleSet.data?.confirmed]);
+    visibleConfirmed: hasProject && visibleSet.isSuccess ? visibleSet.data.confirmed : undefined
+  }), [selected, assets.data?.length, route, rawAsset, ingestRuns.data, workflowData.runs.isSuccess, workflowData.runs.isError, workflowData.runs.error, workflowData.current, hasProject, visibleSet.isSuccess, visibleSet.data?.confirmed]);
 
   // 跳转并把目标分区滚动到视野内、聚焦（保持当前资产不变；路由不变时也会聚焦）
   const [focusTick, setFocusTick] = useState(0);

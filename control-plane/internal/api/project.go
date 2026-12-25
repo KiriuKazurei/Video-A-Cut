@@ -205,7 +205,7 @@ func (s *Server) workspaceGate(next http.Handler) http.Handler {
 		defer release()
 		r = r.WithContext(ctx)
 		if s.svc.CurrentProjectID() == "" {
-			for _, prefix := range []string{"/api/assets", "/api/tasks", "/api/workflows", "/api/scripts", "/api/projects", "/api/skill-runs", "/api/ingest/runs", "/api/visible-set", "/api/tts/previews"} {
+			for _, prefix := range []string{"/api/assets", "/api/tasks", "/api/workflows", "/api/scripts", "/api/script-workbench/media", "/api/projects", "/api/skill-runs", "/api/ingest-runs", "/api/previews", "/api/delivery-variants", "/api/visible-set", "/api/tts/preview-jobs"} {
 				if strings.HasPrefix(r.URL.Path, prefix) {
 					if r.Method == "GET" && (r.URL.Path == "/api/assets" || r.URL.Path == "/api/projects" || r.URL.Path == "/api/skill-runs") {
 						writeJSON(w, 200, []json.RawMessage{})

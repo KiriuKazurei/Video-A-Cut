@@ -261,8 +261,14 @@ func (s *Service) CreateSequenceFrame(ctx context.Context, projectID, sequenceID
 
 func (s *Service) savedSequenceFrame(sequenceID string, end int64) int64 {
 	w := s.workspace
+	if w == nil {
+		return 0
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.document == nil {
+		return 0
+	}
 	var states map[string]struct {
 		Head int64 `json:"head"`
 	}
